@@ -1,0 +1,4 @@
+# Private: keep the spreadsheet and local tool settings out of the public repo
+*.xlsx
+.claude/
+.DS_Store
