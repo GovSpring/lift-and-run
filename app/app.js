@@ -943,6 +943,21 @@ function toCSV() {
 }
 
 render();
-// Offline support on the real site; skipped on this Mac so edits show up straight away.
-const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
-if ("serviceWorker" in navigator && location.protocol !== "file:" && !LOCAL) navigator.serviceWorker.register("sw.js").catch(() => {});
+// Offline support on the real site; skipped on this Mac (unless the address has ?sw) so
+// edits show up straight away. When a new version takes over, the page reloads itself,
+// but never mid-rest or while she's typing: then it waits until she next comes back.
+const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) && !/[?&]sw\b/.test(location.search);
+if ("serviceWorker" in navigator && location.protocol !== "file:" && !LOCAL) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let updateReady = false;
+  const applyUpdate = () => {
+    if (updateReady && !ui.timer && !document.activeElement?.matches("input,textarea")) { updateReady = false; location.reload(); }
+  };
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController) { updateReady = true; applyUpdate(); } });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    applyUpdate();
+    navigator.serviceWorker.getRegistration().then((r) => r && r.update()).catch(() => {});
+  });
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
