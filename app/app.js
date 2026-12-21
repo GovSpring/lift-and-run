@@ -1,21 +1,65 @@
 "use strict";
 // Lift & Run tracker. All data stays in this browser's localStorage.
+//
+// Scheduling: the plan is a sequence of program days ("slots": 0 = week 1, day 1).
+// Calendar dates map onto it through anchors, { date, slot } pairs. A date's slot is the
+// latest anchor on or before it plus the days since. Picking "today is day X" adds an
+// anchor there and drops later ones, so every following day lines up in order.
+// A logged day stores its own slot, so changing the schedule never relabels history.
 
 const STORE_KEY = "lifttrack.v1";
 const $app = document.getElementById("app");
 
+const BAND_PALETTE = [
+  { n: "Yellow", c: "#f2c230" }, { n: "Orange", c: "#f08a24" }, { n: "Red", c: "#e0413a" },
+  { n: "Pink", c: "#ec6aa0" }, { n: "Purple", c: "#8a5cf0" }, { n: "Blue", c: "#2f7fe0" },
+  { n: "Green", c: "#2fae5e" }, { n: "Grey", c: "#9aa0a8" }, { n: "Black", c: "#26282e" },
+];
+const DEFAULT_BAND_COLORS = [null, 0, 1, 2, 5, 8]; // palette index for band levels 1–5
+
+const ICONS = {
+  lift: '<path d="M6.5 6.5v11M17.5 6.5v11M3.5 9v6M20.5 9v6M6.5 12h11"/>',
+  band: '<path d="M4 7.5c5 3 11 3 16 0M4 16.5c5-3 11-3 16 0"/><path d="M4 7.5v9M20 7.5v9"/>',
+  run: '<circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h7.5a3.5 3.5 0 0 0 0-7h-7a3.5 3.5 0 0 1 0-7H16"/>',
+  rest: '<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>',
+  none: '<circle cx="12" cy="12" r="8"/>',
+  today: '<path d="M12 3v2M12 19v2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M3 12h2M19 12h2M5.6 18.4 7 17M17 7l1.4-1.4"/><circle cx="12" cy="12" r="4"/>',
+  plan: '<rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M8 3v4M16 3v4M4 10h16"/>',
+  progress: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  more: '<circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  chevL: '<path d="M15 5l-7 7 7 7"/>',
+  chevR: '<path d="M9 5l7 7-7 7"/>',
+  chevD: '<path d="M6 9l6 6 6-6"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  up: '<path d="M12 19V5M5 12l7-7 7 7"/>',
+  alert: '<path d="M12 3l9.5 17h-19z"/><path d="M12 10v4M12 17h.01"/>',
+  heart: '<path d="M12 20s-7.5-4.6-7.5-10A4.2 4.2 0 0 1 12 7.4 4.2 4.2 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z"/>',
+  scale: '<path d="M5 20h14M12 4v16M5 8h14M5 8l-2.5 6a2.5 2.5 0 0 0 5 0zM19 8l-2.5 6a2.5 2.5 0 0 0 5 0z"/>',
+  sets: '<path d="M4 7h16M4 12h16M4 17h10"/>',
+  download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
+};
+function icon(name, cls = "") { return `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`; }
+
 // ---------- state ----------
 let db = load();
-const ui = { tab: "today", date: todayISO(), expanded: {}, timer: null };
+const ui = { tab: "today", date: todayISO(), open: {}, timer: null, sheet: null, planWeek: null };
 
 function load() {
   let data = null;
   try { data = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { data = null; }
   if (!data || typeof data !== "object") data = { settings: {}, logs: structuredClone(SEED_LOGS) };
   data.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings || {});
-  data.settings.weekTypes = data.settings.weekTypes || {};
+  const s = data.settings;
+  s.weekTypes = s.weekTypes || {};
+  if (!Array.isArray(s.anchors) || !s.anchors.length) s.anchors = [{ date: s.startDate || DEFAULT_SETTINGS.startDate, slot: 0 }];
+  s.anchors.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  if (!Array.isArray(s.bandColors) || s.bandColors.length !== 6) s.bandColors = DEFAULT_BAND_COLORS.slice();
   data.logs = data.logs || {};
-  for (const day of Object.values(data.logs)) normalizeDay(day);
+  for (const [d, day] of Object.entries(data.logs)) {
+    normalizeDay(day);
+    if (day.slot == null) day.slot = anchorSlot(s.anchors, d);
+  }
   return data;
 }
 function normalizeDay(day) {
@@ -25,9 +69,7 @@ function normalizeDay(day) {
     if (e.rir === undefined) e.rir = null;
   }
 }
-function save() {
-  localStorage.setItem(STORE_KEY, JSON.stringify(db));
-}
+function save() { localStorage.setItem(STORE_KEY, JSON.stringify(db)); }
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
 // ---------- dates ----------
@@ -36,18 +78,33 @@ function toISO(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.
 function fromISO(s) { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); }
 function todayISO() { return toISO(new Date()); }
 function addDays(iso, n) { const d = fromISO(iso); d.setDate(d.getDate() + n); return toISO(d); }
-function dayNumber(iso) { return Math.round((fromISO(iso) - fromISO(db.settings.startDate)) / 86400000); }
-function weekOf(iso) { return Math.floor(dayNumber(iso) / 7) + 1; }
-function inPlan(iso) { const n = dayNumber(iso); return n >= 0 && n < db.settings.weeks * 7; }
-function weekStart(week) { return addDays(db.settings.startDate, (week - 1) * 7); }
+function daysBetween(a, b) { return Math.round((fromISO(b) - fromISO(a)) / 86400000); }
 function fmtDate(iso, opts) { return fromISO(iso).toLocaleDateString(undefined, opts || { weekday: "short", month: "short", day: "numeric" }); }
-function weekType(week) { return db.settings.weekTypes[week] || "normal"; }
+function fmtMD(iso) { return fmtDate(iso, { month: "short", day: "numeric" }); }
 
-function dayPlan(iso) {
-  if (!inPlan(iso)) return null;
-  const week = weekOf(iso);
-  const layout = WEEK_LAYOUT[fromISO(iso).getDay()];
-  const plan = Object.assign({ week, type: weekType(week) }, layout);
+// ---------- the schedule ----------
+function totalDays() { return db.settings.weeks * 7; }
+function anchorSlot(anchors, iso) {
+  let a = anchors[0];
+  for (const x of anchors) if (x.date <= iso) a = x;
+  return a.slot + daysBetween(a.date, iso);
+}
+function slotOf(iso) {
+  const log = db.logs[iso];
+  return log && log.slot != null ? log.slot : anchorSlot(db.settings.anchors, iso);
+}
+function weekOfSlot(slot) { return Math.floor(slot / 7) + 1; }
+function weekOf(iso) { return weekOfSlot(slotOf(iso)); }
+function inPlanSlot(slot) { return slot >= 0 && slot < totalDays(); }
+function inPlan(iso) { return inPlanSlot(slotOf(iso)); }
+function weekType(week) { return db.settings.weekTypes[week] || "normal"; }
+function dayInWeek(slot) { return ((slot % 7) + 7) % 7; }
+
+function slotPlan(slot) {
+  if (!inPlanSlot(slot)) return null;
+  const week = weekOfSlot(slot);
+  const layout = WEEK_LAYOUT[dayInWeek(slot)];
+  const plan = Object.assign({ slot, week, type: weekType(week) }, layout);
   if (layout.kind === "lift") {
     plan.name = SESSIONS[layout.session].name;
     plan.exercises = SESSIONS[layout.session].exercises(week);
@@ -55,6 +112,61 @@ function dayPlan(iso) {
   if (layout.kind === "run") plan.km = RUNS[layout.run][week - 1];
   return plan;
 }
+function dayPlan(iso) { return slotPlan(slotOf(iso)); }
+
+// Make `slot` the program day on `iso`; every later day follows in order.
+function setDay(iso, slot) {
+  const s = db.settings;
+  s.anchors = s.anchors.filter((a) => a.date < iso);
+  s.anchors.push({ date: iso, slot });
+  for (const [d, log] of Object.entries(db.logs)) {
+    if (d === iso) log.slot = slot;
+    else if (d > iso && !hasContent(log)) delete log.slot;
+  }
+  s.dayConfirmed = true;
+  save();
+}
+function hasContent(log) {
+  if (!log) return false;
+  return Object.values(log.lifts || {}).some((e) => e.warm || heavySetsDone(e).length) || !!(log.run && log.run.km) || !!log.note;
+}
+
+// slot → { date, logged }: where each program day falls. Today and later wins (that's the
+// live schedule), then a logged day, then the latest date.
+function slotCalendar() {
+  const s = db.settings, n = totalDays(), today = todayISO();
+  const a0 = s.anchors[0];
+  const logDates = Object.keys(db.logs).sort();
+  let d = addDays(a0.date, -Math.max(0, a0.slot));
+  if (logDates[0] && logDates[0] < d) d = logDates[0];
+  const lastFixed = [s.anchors[s.anchors.length - 1].date, logDates[logDates.length - 1] || "", today].sort().pop();
+  const map = {};
+  for (let i = 0; i < 1200; i++, d = addDays(d, 1)) {
+    const slot = slotOf(d);
+    if (inPlanSlot(slot)) {
+      const logged = hasContent(db.logs[d]);
+      const cur = map[slot];
+      if (!cur || (d >= today && cur.date < today) || (cur.date < today && (logged || !cur.logged))) map[slot] = { date: d, logged };
+    }
+    if (slot >= n && d >= lastFixed) break;
+  }
+  return map;
+}
+
+function kindOf(p) {
+  if (!p) return "none";
+  if (p.kind === "lift") return p.session === "bands" ? "band" : "lift";
+  if (p.kind === "run" && p.km) return "run";
+  return "rest";
+}
+function tone(k) { return k === "band" ? "lift" : k; }
+function planTitle(p) { return p.kind === "run" && !p.km ? "Rest day" : p.name; }
+function planDetail(p, short) {
+  if (p.kind === "lift") return p.session === "bands" && !short ? "Physio + bands + leg press" : `${p.exercises.length} exercises`;
+  if (p.kind === "run") return p.km ? `${p.km} km${p.run === "optional" ? ", optional" : ""}` : "No run this week";
+  return "Rest";
+}
+function dayLabel(slot) { return `Week ${weekOfSlot(slot)} · Day ${dayInWeek(slot) + 1}`; }
 
 // ---------- progression engine ----------
 function stepFor(ex) { return ex.unit === "band" ? db.settings.bandStep : db.settings.lbStep; }
@@ -79,7 +191,7 @@ function target(id, iso, ignoreType) {
   const type = !ignoreType && inPlan(iso) ? weekType(weekOf(iso)) : "normal";
   let weight = ex.unit === "bw" ? null : ex.start;
   let aim = Math.round((lo + hi) / 2);
-  let why = ex.start == null && ex.unit === "lb" ? "First time: find a weight that's hard by the last rep." : "Starting point from the plan.";
+  let why = ex.start == null && ex.unit === "lb" ? "First time: pick a weight that feels hard by the last rep." : "Starting point from the plan.";
   const last = lastEntry(id, iso);
   if (last) {
     const sets = heavySetsDone(last.entry);
@@ -87,45 +199,51 @@ function target(id, iso, ignoreType) {
     const minR = Math.min(...sets.map((s) => s.r));
     const planned = last.entry.planned || 2;
     const rir = last.entry.rir;
-    const said = `Last time ${fmtLoad(ex, lastW)} × ${sets.map((s) => s.r).join(", ")}.`;
+    const said = `Last time: ${fmtLoad(ex, lastW)} × ${sets.map((s) => s.r).join(", ")}.`;
     weight = ex.unit === "bw" ? null : lastW;
     aim = Math.min(hi, Math.max(lo, minR + 1));
     if (last.entry.sharp) {
       aim = lo;
-      why = `${said} Sharp pain logged: keep it the same and tell the physio if it happens again.`;
+      why = `${said} Sharp pain logged, so it stays the same. Tell the physio if it happens again.`;
     } else if (sets.length >= planned && minR >= hi && rir != null && rir >= 1) {
       if (ex.unit === "bw") { aim = hi; why = `${said} Top of the range: slow the reps down or add a pause.`; }
       else {
         weight = ex.unit === "band" ? Math.min(5, lastW + step) : lastW + step;
         aim = lo;
-        why = `${said} Top of the range with reps to spare: go up.`;
+        why = `${said} Top of the range with reps to spare, so it goes up.`;
       }
     } else if (rir == null) {
-      why = `${said} Beat it by a rep. (Log reps left in the tank to unlock increases.)`;
+      why = `${said} Beat it by a rep. (Tap reps left in the tank so the weight can go up.)`;
     } else {
       why = `${said} Beat it by a rep.`;
     }
   }
-  let sets = WEEK_TYPES[type].heavySets;
+  const sets = WEEK_TYPES[type].heavySets;
   if (type === "light" && weight != null) {
     weight = ex.unit === "band" ? Math.max(1, weight - 1) : Math.max(step, roundTo(weight * WEEK_TYPES.light.lightFactor, step));
     aim = hi;
-    why = "Light week: easy sets, top of the range. Targets don't move this week.";
+    why = "Light week: easy sets at the top of the range. Targets don't move this week.";
   }
-  if (ex.physio) why = "Physio exercise: do it the way the physio prescribed.";
+  if (ex.physio) why = "Physio exercise: do it the way the physio showed you.";
   return { weight, aim, sets, why, type };
 }
 
+function bandColor(level) { return BAND_PALETTE[db.settings.bandColors[level] ?? 0].c; }
+function bandDot(level) { return `<i class="bdot" style="background:${bandColor(level)}"></i>`; }
 function fmtLoad(ex, w) {
   if (w == null || w === "") return ex.unit === "bw" ? "Bodyweight" : "Find a weight";
   if (ex.unit === "band") return `${BANDS[w] || "Band " + w} band`;
   if (ex.unit === "bw") return "Bodyweight";
   return `${+w} lb${ex.perHand ? " each" : ""}`;
 }
+function loadHTML(ex, w) {
+  if (ex.unit === "band" && w) return `${bandDot(w)}${esc(BANDS[w])} band`;
+  return esc(fmtLoad(ex, w));
+}
 
 // ---------- log helpers ----------
 function dayLog(iso, create) {
-  if (!db.logs[iso] && create) db.logs[iso] = { lifts: {} };
+  if (!db.logs[iso] && create) db.logs[iso] = { lifts: {}, slot: slotOf(iso) };
   return db.logs[iso];
 }
 function liftEntry(iso, id, create) {
@@ -141,7 +259,6 @@ function viewSets(iso, id) {
   const e = liftEntry(iso, id, false);
   const t = target(id, iso);
   if (e) {
-    // Keep the set count in step with the week type if it changed after logging started
     while (e.sets.length < t.sets) e.sets.push({ w: e.sets[e.sets.length - 1]?.w ?? t.weight, r: t.aim, done: false });
     if (!heavySetsDone(e).length) e.planned = t.sets;
     return e.sets;
@@ -156,286 +273,422 @@ function liftDayStarted(iso) {
   const d = db.logs[iso];
   return !!d && Object.values(d.lifts || {}).some((e) => heavySetsDone(e).length);
 }
+function dayStatus(iso) {
+  const p = dayPlan(iso), log = db.logs[iso];
+  if (!p || !log) return "";
+  if (p.kind === "lift") {
+    const n = p.exercises.filter((id) => isComplete(iso, id)).length;
+    return n === p.exercises.length ? "done" : n || liftDayStarted(iso) ? "partial" : "";
+  }
+  if (p.kind === "run") return log.run && log.run.km ? "done" : "";
+  return "";
+}
 
 // ---------- rendering ----------
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 
 function render() {
   const scroll = window.scrollY;
-  const views = { today: viewToday, plan: viewPlan, progress: viewProgress, settings: viewSettings };
+  const views = { today: viewToday, plan: viewPlan, progress: viewProgress, more: viewMore };
   $app.innerHTML = `
     <main class="screen">${views[ui.tab]()}</main>
     ${timerBar()}
-    <nav class="tabs">
-      ${tabBtn("today", "Today", "M4 11h16M4 5h16M4 17h10")}
-      ${tabBtn("plan", "Plan", "M7 3v4M17 3v4M4 9h16M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z")}
-      ${tabBtn("progress", "Progress", "M4 19V5M4 19h16M8 15l4-4 3 3 5-6")}
-      ${tabBtn("settings", "Settings", "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12h2M3 12h2M12 3v2M12 19v2M17 7l1.5-1.5M5.5 18.5 7 17M17 17l1.5 1.5M5.5 5.5 7 7")}
-    </nav>`;
+    <nav class="tabs" aria-label="Sections">
+      ${tabBtn("today", "Today")}${tabBtn("plan", "Plan")}${tabBtn("progress", "Progress")}${tabBtn("more", "More")}
+    </nav>
+    ${ui.sheet ? sheetPick() : ""}`;
+  document.body.classList.toggle("sheet-open", !!ui.sheet);
   window.scrollTo(0, scroll);
 }
-function tabBtn(id, label, path) {
-  return `<button class="tab ${ui.tab === id ? "on" : ""}" data-act="tab" data-tab="${id}">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg><span>${label}</span></button>`;
+function tabBtn(id, label) {
+  return `<button class="tab ${ui.tab === id ? "on" : ""}" data-act="tab" data-tab="${id}" ${ui.tab === id ? 'aria-current="page"' : ""}>${icon(id)}<span>${label}</span></button>`;
+}
+function showToast(msg) {
+  let el = document.getElementById("toast");
+  if (!el) { el = document.createElement("div"); el.id = "toast"; el.setAttribute("role", "status"); document.body.appendChild(el); }
+  el.textContent = msg;
+  requestAnimationFrame(() => el.classList.add("show"));
+  clearTimeout(showToast.t);
+  showToast.t = setTimeout(() => el.classList.remove("show"), 3200);
 }
 
+// ---------- Today ----------
 function viewToday() {
-  const iso = ui.date;
+  const iso = ui.date, isToday = iso === todayISO();
   const plan = dayPlan(iso);
-  const isToday = iso === todayISO();
-  let head = `
-    <header class="dayhead">
-      <button class="icon" data-act="day" data-n="-1" aria-label="Previous day">‹</button>
-      <div class="daytitle">
-        <div class="eyebrow">${isToday ? "Today" : fmtDate(iso, { weekday: "long" })}</div>
-        <h1>${fmtDate(iso, { month: "long", day: "numeric" })}</h1>
-        ${plan ? `<div class="sub">Week ${plan.week} of ${db.settings.weeks} · <span class="chip ${plan.type}">${WEEK_TYPES[plan.type].label} week</span></div>` : ""}
+  let out = topBar(iso, plan, isToday) + weekStrip(iso) + installHint();
+  if (isToday && !db.settings.dayConfirmed) out += confirmCard(plan);
+  if (!plan) return out + outOfPlan(slotOf(iso));
+  if (plan.kind === "lift") out += viewLift(iso, plan);
+  else if (plan.kind === "run" && (plan.km || db.logs[iso]?.run?.km)) out += viewRun(iso, plan);
+  else out += viewRest(iso, plan);
+  return out + upNext(iso) + dayNote(iso);
+}
+
+function topBar(iso, plan, isToday) {
+  const when = isToday ? "Today" : iso < todayISO() ? "Earlier" : "Coming up";
+  return `
+    <header class="topbar">
+      <div class="tb-date">
+        <div class="eyebrow">${when}</div>
+        <div class="tb-title">${esc(fmtDate(iso, { weekday: "long", month: "short", day: "numeric" }))}</div>
       </div>
-      <button class="icon" data-act="day" data-n="1" aria-label="Next day">›</button>
+      <button class="daypill" data-act="pick" aria-label="Change which plan day this is">${plan ? esc(dayLabel(plan.slot)) : "Pick your day"}${icon("chevD")}</button>
     </header>
-    ${isToday ? "" : `<button class="linkbtn center" data-act="gotoday">Back to today</button>`}
-    ${installHint()}`;
-  if (!plan) {
-    const before = dayNumber(iso) < 0;
-    return head + `<section class="card empty"><h2>${before ? "The plan hasn't started yet" : "The 12 weeks are done"}</h2>
-      <p>${before ? `Day 1 is ${fmtDate(db.settings.startDate, { weekday: "long", month: "long", day: "numeric" })}.` : "Change the start date in Settings to run it again."}</p></section>`;
-  }
-  if (plan.kind === "rest") return head + `<section class="card empty rest"><div class="big">♪</div><h2>${plan.name}</h2><p>No training today. Recovery is part of the plan.</p></section>`;
-  if (plan.kind === "run") return head + viewRun(iso, plan);
-  return head + viewLift(iso, plan);
+    ${isToday ? "" : `<button class="backtoday" data-act="gotoday">${icon("chevL")}Back to today</button>`}`;
+}
+
+function weekStrip(iso) {
+  const start = addDays(iso, -dayInWeek(slotOf(iso)));
+  const today = todayISO();
+  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i)).map((d) => {
+    const p = dayPlan(d), k = kindOf(p), st = dayStatus(d);
+    const wd = fmtDate(d, { weekday: "narrow" });
+    return `<button class="sd ${k} ${d === iso ? "sel" : ""} ${d === today ? "today" : ""} ${st}" data-act="goto" data-d="${d}"
+        aria-label="${esc(fmtDate(d, { weekday: "long", month: "long", day: "numeric" }))}: ${esc(p ? planTitle(p) : "outside the plan")}${st === "done" ? ", done" : ""}">
+      <span class="sd-wd">${wd}</span><span class="sd-n">${fromISO(d).getDate()}</span>
+      <span class="sd-k">${st === "done" ? icon("check") : icon(k)}</span></button>`;
+  }).join("");
+  return `<nav class="strip" aria-label="This week">
+    <button class="strip-nav" data-act="shift" data-n="-7" aria-label="Previous week">${icon("chevL")}</button>${days}
+    <button class="strip-nav" data-act="shift" data-n="7" aria-label="Next week">${icon("chevR")}</button></nav>`;
 }
 
 function installHint() {
   const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
   const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
   if (standalone || !ios || localStorage.getItem("hideInstall")) return "";
-  return `<div class="hint">Add this to your Home Screen so your log is kept: tap <b>Share</b>, then <b>Add to Home Screen</b>.
-    <button class="linkbtn" data-act="hideinstall">Got it</button></div>`;
+  return `<div class="notice">${icon("download")}<div><b>Add this to your Home Screen</b> so your log is kept safe and works offline: tap <b>Share</b>, then <b>Add to Home Screen</b>.</div>
+    <button class="linkbtn" data-act="hideinstall">OK</button></div>`;
 }
+
+function confirmCard(plan) {
+  const what = plan ? `${dayLabel(plan.slot)}: ${planTitle(plan)}` : "outside the plan";
+  return `<section class="confirm">
+    <b>Is today ${esc(what)}?</b>
+    <p>Pick the day you're on and the rest of the plan lines up after it, one day at a time. You can change it any time with the button at the top.</p>
+    <div class="btnrow"><button class="primary" data-act="confirm">Yes, that's right</button><button class="secondary" data-act="pick">Pick my day</button></div>
+  </section>`;
+}
+
+function hero(plan, { kicker, title, big = "", sub = "", extra = "" }) {
+  const k = kindOf(plan);
+  const chip = plan && plan.type !== "normal" ? `<span class="hero-chip">${WEEK_TYPES[plan.type].label} week</span>` : "";
+  return `<section class="hero ${tone(k)}">
+    <div class="hero-kick">${icon(k)}<span>${esc(kicker)}</span>${chip}</div>
+    <h1>${esc(title)}</h1>${big}
+    ${sub ? `<p>${sub}</p>` : ""}${extra}
+  </section>`;
+}
+
+const GROUP_LABELS = { hip_airplane: "Physio warm-up", knee_raise: "Band exercises", leg_press: "To finish" };
 
 function viewLift(iso, plan) {
   const ids = plan.exercises;
   const done = ids.filter((id) => isComplete(iso, id)).length;
-  const firstOpen = ids.find((id) => !isComplete(iso, id));
-  if (ui.expanded[iso] === undefined) ui.expanded[iso] = firstOpen || null;
+  if (ui.open[iso] === undefined) ui.open[iso] = ids.find((id) => !isComplete(iso, id)) || null;
   const pct = Math.round((done / ids.length) * 100);
-  const seeded = db.logs[iso]?.seeded ? `<p class="muted small">Logged from the spreadsheet: 3 working sets each; reps left in the tank weren't recorded.</p>` : "";
-  return `
-    <section class="sessionhead">
-      <h2>${esc(plan.name)}</h2>
-      <div class="progress"><div style="width:${pct}%"></div></div>
-      <div class="muted small">${done} of ${ids.length} exercises done · ${WEEK_TYPES[plan.type].desc}</div>
-      ${seeded}
-    </section>
-    ${ids.map((id, i) => exerciseCard(iso, id, i + 1)).join("")}
-    ${dayNote(iso)}`;
+  const heavy = WEEK_TYPES[plan.type].heavySets;
+  const each = plan.type === "light" ? "Easy week: a warm-up, then 2 easy sets at about 70%." : `Each exercise: 1 warm-up set, then ${heavy} heavy sets.`;
+  const sub = plan.session === "bands" ? `Physio warm-up, 5 band exercises, then leg press. ${each}` : each;
+  const extra = `<div class="hero-prog"><div class="bar"><i style="width:${pct}%"></i></div><span>${done === ids.length ? "All done. Nice work!" : `${done} of ${ids.length} done`}</span></div>`;
+  const seeded = db.logs[iso]?.seeded ? `<p class="muted small pad">Logged from the spreadsheet (3 working sets each).</p>` : "";
+  const grouped = plan.session === "bands";
+  const cards = ids.map((id, i) => (grouped && GROUP_LABELS[id] ? `<div class="groupl">${GROUP_LABELS[id]}</div>` : "") + exerciseCard(iso, id, i + 1)).join("");
+  return hero(plan, { kicker: `Strength · Week ${plan.week}`, title: plan.name, sub, extra }) + seeded + `<div class="exlist">${cards}</div>`;
 }
 
 function exerciseCard(iso, id, n) {
   const ex = EXERCISES[id];
   const t = target(id, iso);
   const entry = liftEntry(iso, id, false);
-  const open = ui.expanded[iso] === id;
+  const open = ui.open[iso] === id;
   const complete = isComplete(iso, id);
   const sets = viewSets(iso, id);
-  const side = ex.side ? ` ${ex.side}` : "";
-  const summary = `${fmtLoad(ex, t.weight)} · aim ${t.aim} ${ex.repWord || "reps"}${side} · ${t.sets} sets`;
+  const reps = `${t.aim} ${ex.repWord || "reps"}${ex.side ? " " + ex.side : ""}`;
+  const load = ex.unit === "bw" ? "" : `<b>${loadHTML(ex, t.weight)}</b> × `;
+  const tags = [ex.physio ? `<span class="tag physio">Physio</span>` : "", ex.tag ? `<span class="tag">${esc(ex.tag)}</span>` : ""].join("");
+  const pips = sets.map((s) => `<i class="${s.done ? "on" : ""}"></i>`).join("");
   const head = `
-    <button class="exhead" data-act="toggle" data-id="${id}">
-      <span class="num ${complete ? "done" : ""}">${complete ? "✓" : n}</span>
-      <span class="extitle"><b>${esc(ex.name)}</b>${ex.tag ? ` <span class="tag">${ex.tag}</span>` : ""}${ex.physio ? ` <span class="tag physio">Physio</span>` : ""}
-        <small>${esc(summary)}</small></span>
-      <span class="chev">${open ? "−" : "+"}</span>
+    <button class="ex-head" data-act="toggle" data-id="${id}" aria-expanded="${open}">
+      <span class="ex-n ${complete ? "done" : ""}">${complete ? icon("check") : n}</span>
+      <span class="ex-main">
+        <span class="ex-name">${esc(ex.name)}</span>
+        <span class="ex-target">${load}${esc(reps)}</span>
+        ${tags ? `<span class="tags">${tags}</span>` : ""}
+      </span>
+      <span class="pips" aria-label="${sets.filter((s) => s.done).length} of ${sets.length} sets done">${pips}</span>
     </button>`;
-  if (!open) return `<section class="card ex ${complete ? "complete" : ""}">${head}</section>`;
+  if (!open) return `<section class="ex ${complete ? "complete" : ""}">${head}</section>`;
 
-  const warmW = t.weight == null ? "" : ex.unit === "band" ? "Light band" : `about ${roundTo(t.weight / 2, stepFor(ex)) || stepFor(ex)} lb`;
-  const warm = entry?.warm;
-  const rows = sets.map((s, i) => setRow(iso, id, ex, s, i)).join("");
+  const warmTxt = ex.unit === "bw" ? "A few easy practice reps"
+    : ex.unit === "band" ? "Lighter band, easy reps"
+    : t.weight ? `About ${roundTo(t.weight / 2, stepFor(ex)) || stepFor(ex)} lb, easy reps` : "Lighter weight, easy reps";
+  const anyDone = sets.some((s) => s.done);
   const next = complete && t.type !== "light" ? target(id, addDays(iso, 1), true) : null;
+  const wHead = ex.unit === "band" ? "Band" : ex.unit === "bw" ? "" : ex.perHand ? "lb each" : "lb";
   return `
-    <section class="card ex open ${complete ? "complete" : ""}">
+    <section class="ex open ${complete ? "complete" : ""}">
       ${head}
-      <p class="why">${esc(t.why)}</p>
-      <div class="setrow warmrow ${warm ? "done" : ""}">
-        <span class="setlabel" title="Warm-up">W</span>
-        <span class="warmtext">${ex.unit === "bw" ? "Easy practice reps" : warmW ? `Lighter: ${warmW}` : "Lighter weight"}</span>
-        <button class="check ${warm ? "on" : ""}" data-act="warm" data-id="${id}" aria-label="Warm-up done">✓</button>
+      <div class="ex-body">
+        <p class="why">${esc(t.why)}</p>
+        <div class="sets">
+          <div class="sets-h"><span></span><span>${wHead}</span><span>${ex.repWord === "steps" ? "Steps" : "Reps"}</span><span>Done</span></div>
+          <div class="set warm ${entry?.warm ? "done" : ""}">
+            <span class="set-l">Warm-up</span><span class="warm-t">${warmTxt}</span>
+            <button class="tick ${entry?.warm ? "on" : ""}" data-act="warm" data-id="${id}" aria-label="Warm-up done">${icon("check")}</button>
+          </div>
+          ${sets.map((s, i) => setRow(id, ex, s, i)).join("")}
+        </div>
+        ${anyDone ? feelPanel(id, ex, entry, next) : `<p class="tip">Tap ${icon("check")} after each set. A ${db.settings.restSeconds}-second rest timer starts on its own.</p>`}
+        <p class="how">${icon("info")}<span>${esc(ex.note)}</span></p>
       </div>
-      ${rows}
-      <div class="after">
-        <div class="field">
-          <label>Reps left in the tank on the last set</label>
-          <div class="seg">${[0, 1, 2, 3].map((v) => `<button class="${entry?.rir === v ? "on" : ""}" data-act="rir" data-id="${id}" data-v="${v}">${v === 3 ? "3+" : v}</button>`).join("")}</div>
-        </div>
-        <div class="field inline">
-          <label>Sharp pain?</label>
-          <button class="toggle ${entry?.sharp ? "on danger" : ""}" data-act="sharp" data-id="${id}">${entry?.sharp ? "Yes" : "No"}</button>
-        </div>
-        <div class="field">
-          <label>Knee ache (0–10, just for tracking): <b>${entry?.knee ?? "–"}</b></label>
-          <input type="range" min="0" max="10" step="1" value="${entry?.knee ?? 0}" data-input="knee" data-id="${id}">
-        </div>
-        ${entry?.sharp ? `<p class="warn">Sharp pain: stop this exercise for today and mention it to the physio. Aches are fine; sharp pain isn't.</p>` : ""}
-        ${next && next.weight != null && ex.unit !== "bw" ? `<p class="nexttime">Next time: <b>${esc(fmtLoad(ex, next.weight))}</b>, aim ${next.aim}</p>` : ""}
-      </div>
-      <p class="note">${esc(ex.note)}</p>
     </section>`;
 }
 
-function setRow(iso, id, ex, s, i) {
-  const loadCtl = ex.unit === "bw"
-    ? `<span class="bw">Bodyweight</span>`
-    : `<div class="stepper">
-        <button data-act="adj" data-id="${id}" data-i="${i}" data-k="w" data-d="-1" aria-label="Less weight">−</button>
+function setRow(id, ex, s, i) {
+  const btn = (k, d, label, sym) => `<button data-act="adj" data-id="${id}" data-i="${i}" data-k="${k}" data-d="${d}" aria-label="${label}">${sym}</button>`;
+  const load = ex.unit === "bw" ? `<span class="bw">Bodyweight</span>`
+    : `<div class="step">${btn("w", -1, "Lighter", "−")}
         ${ex.unit === "band"
-          ? `<span class="val band b${s.w || 1}">${esc(BANDS_SHORT[s.w] || "Light")}</span>`
-          : `<input class="val" type="number" inputmode="decimal" step="any" value="${s.w ?? ""}" placeholder="lb" data-input="w" data-id="${id}" data-i="${i}">`}
-        <button data-act="adj" data-id="${id}" data-i="${i}" data-k="w" data-d="1" aria-label="More weight">+</button>
-      </div>`;
+          ? `<span class="val band">${bandDot(s.w || 1)}${esc(BANDS_SHORT[s.w || 1])}</span>`
+          : `<input class="val" type="number" inputmode="decimal" step="any" value="${s.w ?? ""}" placeholder="?" data-input="w" data-id="${id}" data-i="${i}" aria-label="Weight, set ${i + 1}">`}
+        ${btn("w", 1, "Heavier", "+")}</div>`;
   return `
-    <div class="setrow ${s.done ? "done" : ""}">
-      <span class="setlabel" title="Set ${i + 1}">${i + 1}</span>
-      ${loadCtl}
-      <div class="stepper reps">
-        <button data-act="adj" data-id="${id}" data-i="${i}" data-k="r" data-d="-1" aria-label="One rep fewer">−</button>
-        <input class="val" type="number" inputmode="numeric" value="${s.r ?? ""}" data-input="r" data-id="${id}" data-i="${i}">
-        <button data-act="adj" data-id="${id}" data-i="${i}" data-k="r" data-d="1" aria-label="One rep more">+</button>
-      </div>
-      <button class="check ${s.done ? "on" : ""}" data-act="done" data-id="${id}" data-i="${i}" aria-label="Set done">✓</button>
+    <div class="set ${s.done ? "done" : ""}">
+      <span class="set-l">Set ${i + 1}</span>
+      ${load}
+      <div class="step reps">${btn("r", -1, "One rep fewer", "−")}
+        <input class="val" type="number" inputmode="numeric" value="${s.r ?? ""}" data-input="r" data-id="${id}" data-i="${i}" aria-label="Reps, set ${i + 1}">
+        ${btn("r", 1, "One rep more", "+")}</div>
+      <button class="tick ${s.done ? "on" : ""}" data-act="done" data-id="${id}" data-i="${i}" aria-label="Set ${i + 1} done">${icon("check")}</button>
     </div>`;
 }
 
-function dayNote(iso) {
-  return `<section class="card notecard"><label for="daynote">Notes for the day</label>
-    <textarea id="daynote" rows="2" placeholder="How did it feel?" data-input="note">${esc(db.logs[iso]?.note || "")}</textarea></section>`;
+function feelPanel(id, ex, e, next) {
+  return `<div class="feel">
+    <div class="feel-q"><span>Reps left in the tank?</span><small>on your last set</small></div>
+    <div class="seg">${[0, 1, 2, 3].map((v) => `<button class="${e?.rir === v ? "on" : ""}" data-act="rir" data-id="${id}" data-v="${v}">${v === 3 ? "3+" : v}</button>`).join("")}</div>
+    <div class="feel-row"><span>Sharp pain?</span>
+      <div class="seg two">
+        <button class="${e?.sharp ? "" : "on ok"}" data-act="sharp" data-id="${id}" data-v="0">No</button>
+        <button class="${e?.sharp ? "on danger" : ""}" data-act="sharp" data-id="${id}" data-v="1">Yes</button>
+      </div></div>
+    ${e?.sharp ? `<p class="warn">${icon("alert")}<span>Stop this exercise for today and tell the physio. Aches are fine; sharp pain isn't.</span></p>` : ""}
+    <div class="feel-row"><span>Knee ache <small>just for tracking</small></span><b class="kv">${e?.knee ?? "–"}</b></div>
+    <input type="range" min="0" max="10" step="1" value="${e?.knee ?? 0}" data-input="knee" data-id="${id}" aria-label="Knee ache, 0 to 10">
+    ${next && ex.unit !== "bw" && next.weight != null ? `<p class="nexttime">${icon("up")}<span>Next time: <b>${loadHTML(ex, next.weight)}</b>, aim for ${next.aim}</span></p>` : ""}
+  </div>`;
 }
 
 function viewRun(iso, plan) {
   const r = db.logs[iso]?.run || {};
   const optional = plan.run === "optional";
-  if (!plan.km && !r.km) {
-    return `<section class="card empty rest"><div class="big">☾</div><h2>Rest day</h2><p>No run planned this week. Rest, or do something easy you enjoy.</p>
-      <button class="primary" data-act="runanyway">Log a run anyway</button></section>${dayNote(iso)}`;
+  const big = plan.km ? `<div class="hero-big">${plan.km}<span>km</span></div>` : "";
+  const sub = `${optional ? "Optional: skip it if you're tired. " : ""}Easy, conversational pace: you should be able to talk in full sentences.`;
+  let out = hero(plan, { kicker: `Run · Week ${plan.week}`, title: plan.name, big, sub });
+  if (!r.km) {
+    return out + `<section class="card cta">
+      <button class="primary big run" data-act="rundone">${icon("check")}Done: log ${plan.km} km</button>
+      <p class="muted small center">You can change the distance and add your time after.</p></section>`;
   }
   const pace = r.km && r.min ? r.min / r.km : null;
-  const paceTxt = pace ? `${Math.floor(pace)}:${pad(Math.round((pace % 1) * 60))} /km` : "–";
-  return `
-    <section class="sessionhead run">
-      <h2>${esc(plan.name)}</h2>
-      <div class="bigtarget">${plan.km || "–"}<span> km</span></div>
-      <div class="muted small">${optional ? "Optional. Skip it if you're tired. " : ""}Easy, conversational pace: you should be able to talk in full sentences.</div>
-    </section>
+  const paceTxt = pace ? `${Math.floor(pace)}:${pad(Math.round((pace % 1) * 60))} per km` : "Add your time";
+  const stepper = (k, d, ph) => `<div class="step wide">
+      <button data-act="runadj" data-k="${k}" data-d="-${d}" aria-label="Less">−</button>
+      <input class="val" type="number" inputmode="decimal" step="any" value="${r[k] ?? ""}" placeholder="${ph}" data-input="run" data-k="${k}">
+      <button data-act="runadj" data-k="${k}" data-d="${d}" aria-label="More">+</button></div>`;
+  return out + `
     <section class="card runlog">
-      <div class="field">
-        <label>Distance (km)</label>
-        <div class="stepper wide">
-          <button data-act="runadj" data-k="km" data-d="-0.5">−</button>
-          <input class="val" type="number" inputmode="decimal" step="any" value="${r.km ?? ""}" placeholder="${plan.km || 0}" data-input="run" data-k="km">
-          <button data-act="runadj" data-k="km" data-d="0.5">+</button>
-        </div>
-      </div>
-      <div class="field">
-        <label>Time (minutes)</label>
-        <div class="stepper wide">
-          <button data-act="runadj" data-k="min" data-d="-1">−</button>
-          <input class="val" type="number" inputmode="decimal" step="any" value="${r.min ?? ""}" placeholder="0" data-input="run" data-k="min">
-          <button data-act="runadj" data-k="min" data-d="1">+</button>
-        </div>
+      <div class="logged">${icon("check")}<span>Run logged${plan.km && r.km >= plan.km ? ". Target hit!" : ""}</span></div>
+      <div class="two-col">
+        <div class="field"><label>Distance (km)</label>${stepper("km", 0.5, plan.km || 0)}</div>
+        <div class="field"><label>Time (minutes)</label>${stepper("min", 5, "–")}</div>
       </div>
       <div class="stat"><span>Pace</span><b>${paceTxt}</b></div>
-      <div class="field">
-        <label>How hard did it feel? (1 = very easy, 10 = all-out)</label>
-        <div class="seg ten">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => `<button class="${r.effort === v ? "on" : ""}" data-act="runset" data-k="effort" data-v="${v}">${v}</button>`).join("")}</div>
-      </div>
-      <div class="field inline">
-        <label>Sharp pain?</label>
-        <button class="toggle ${r.sharp ? "on danger" : ""}" data-act="runsharp">${r.sharp ? "Yes" : "No"}</button>
-      </div>
-      <div class="field">
-        <label>Knee ache (0–10, just for tracking): <b>${r.knee ?? "–"}</b></label>
-        <input type="range" min="0" max="10" step="1" value="${r.knee ?? 0}" data-input="run" data-k="knee">
-      </div>
-      ${r.sharp ? `<p class="warn">Sharp pain: walk home, skip the next run if it's still there, and tell the physio.</p>` : ""}
-      ${r.km ? `<p class="nexttime">${r.km >= (plan.km || 0) ? "Target hit. Nice." : `Logged ${r.km} of ${plan.km} km.`}</p>` : ""}
-    </section>
-    ${dayNote(iso)}`;
-}
-
-// ---------- Plan screen ----------
-function viewPlan() {
-  const cur = inPlan(todayISO()) ? weekOf(todayISO()) : 0;
-  const rows = [];
-  for (let w = 1; w <= db.settings.weeks; w++) {
-    const type = weekType(w);
-    const total = RUNS.long[w - 1] + RUNS.easy[w - 1] + RUNS.optional[w - 1];
-    const ws = weekStart(w);
-    rows.push(`
-      <div class="weekrow ${w === cur ? "current" : ""}">
-        <button class="weekgo" data-act="gotoweek" data-w="${w}">
-          <b>Week ${w}</b><small>${fmtDate(ws, { month: "short", day: "numeric" })} – ${fmtDate(addDays(ws, 6), { month: "short", day: "numeric" })}</small>
-        </button>
-        <div class="weekkm"><b>${RUNS.long[w - 1]} km</b><small>long run · ${total} km week</small></div>
-        <button class="chip big ${type}" data-act="cycleweek" data-w="${w}">${WEEK_TYPES[type].label}</button>
-      </div>`);
-  }
-  return `
-    <header class="pagehead"><h1>The plan</h1><p class="muted">Tap a week's label to switch between normal, heavy and light. Tap the week to open it.</p></header>
-    <section class="card">
-      <div class="presets">${Object.keys(WEEK_PRESETS).map((k) => `<button class="pill" data-act="preset" data-k="${esc(k)}">${esc(k)}</button>`).join("")}</div>
-      <div class="types">${Object.entries(WEEK_TYPES).map(([k, v]) => `<p><span class="chip ${k}">${v.label}</span> ${esc(v.desc)}</p>`).join("")}</div>
-    </section>
-    <section class="card weeks">${rows.join("")}</section>
-    <section class="card">
-      <h3>Every week</h3>
-      <ul class="layout">
-        ${[0, 1, 2, 3, 4, 5, 6].map((d) => { const l = WEEK_LAYOUT[d]; return `<li><b>${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d]}</b> ${esc(l.session ? SESSIONS[l.session].name : l.name)}</li>`; }).join("")}
-      </ul>
-      <p class="muted small">Thursday, weeks 1–4: banded hip-flexor march (the hip-flexor month). Weeks 5–12: monster walk instead.</p>
+      <div class="field"><div class="feel-q"><span>How hard did it feel?</span><small>1 easy · 10 all-out</small></div>
+        <div class="seg ten">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => `<button class="${r.effort === v ? "on" : ""}" data-act="runset" data-k="effort" data-v="${v}">${v}</button>`).join("")}</div></div>
+      <div class="feel-row"><span>Sharp pain?</span>
+        <div class="seg two">
+          <button class="${r.sharp ? "" : "on ok"}" data-act="runsharp" data-v="0">No</button>
+          <button class="${r.sharp ? "on danger" : ""}" data-act="runsharp" data-v="1">Yes</button>
+        </div></div>
+      ${r.sharp ? `<p class="warn">${icon("alert")}<span>Walk home, skip the next run if it's still there, and tell the physio.</span></p>` : ""}
+      <div class="feel-row"><span>Knee ache <small>just for tracking</small></span><b class="kv">${r.knee ?? "–"}</b></div>
+      <input type="range" min="0" max="10" step="1" value="${r.knee ?? 0}" data-input="run" data-k="knee" aria-label="Knee ache, 0 to 10">
+      <button class="linkbtn subtle" data-act="rununlog">Remove this run</button>
     </section>`;
 }
 
-// ---------- Progress screen ----------
+function viewRest(iso, plan) {
+  if (plan.kind === "run") {
+    return hero(plan, { kicker: `Week ${plan.week}`, title: "Rest day", sub: "No run planned this week. Rest, or do something easy you enjoy." }) +
+      `<section class="card cta"><button class="secondary" data-act="runanyway">Log a run anyway</button></section>`;
+  }
+  return hero(plan, { kicker: `Rest · Week ${plan.week}`, title: plan.name, sub: "No training today. Recovery is part of the plan." });
+}
+
+function outOfPlan(slot) {
+  const before = slot < 0;
+  const first = slotCalendar()[0];
+  const msg = before
+    ? `${first ? `Day 1 is ${esc(fmtDate(first.date, { weekday: "long", month: "long", day: "numeric" }))}. ` : ""}Starting today instead? Pick your day.`
+    : "That's the whole plan. To go again, pick a day to restart from.";
+  return `<section class="hero rest"><div class="hero-kick">${icon("plan")}<span>${before ? "Not started" : "Finished"}</span></div>
+      <h1>${before ? "The plan hasn't started yet" : "12 weeks done!"}</h1><p>${msg}</p></section>
+    <section class="card cta"><button class="primary" data-act="pick">Pick my day</button></section>`;
+}
+
+function upNext(iso) {
+  const d = addDays(iso, 1), p = dayPlan(d);
+  const label = iso === todayISO() ? "Tomorrow" : "Next day";
+  if (!p) return slotOf(d) >= totalDays() ? `<div class="upnext static"><span class="un-ic rest">${icon("heart")}</span><span class="un-t"><small>${label}</small><b>Plan complete</b></span></div>` : "";
+  const k = kindOf(p);
+  return `<button class="upnext" data-act="goto" data-d="${d}">
+    <span class="un-ic ${tone(k)}">${icon(k)}</span>
+    <span class="un-t"><small>${label} · ${esc(fmtDate(d, { weekday: "short" }))}</small><b>${esc(planTitle(p))}</b></span>
+    <span class="un-d">${esc(planDetail(p, true))}</span>${icon("chevR", "un-chev")}</button>`;
+}
+
+function dayNote(iso) {
+  return `<section class="card notecard"><label for="daynote">Notes</label>
+    <textarea id="daynote" rows="2" placeholder="How did it feel? Anything for the physio?" data-input="note">${esc(db.logs[iso]?.note || "")}</textarea></section>`;
+}
+
+// ---------- day picker ----------
+function sheetPick() {
+  const sh = ui.sheet, iso = sh.date, cur = slotOf(iso), isToday = iso === todayISO();
+  const w = sh.week, cal = slotCalendar();
+  const rows = Array.from({ length: 7 }, (_, i) => {
+    const slot = (w - 1) * 7 + i, p = slotPlan(slot), k = kindOf(p);
+    const doneOn = cal[slot]?.logged && cal[slot].date !== iso ? cal[slot].date : null;
+    return `<button class="pick ${slot === cur ? "on" : ""}" data-act="setday" data-slot="${slot}">
+      <span class="pick-ic ${tone(k)}">${doneOn ? icon("check") : icon(k)}</span>
+      <span class="pick-t"><b>${esc(planTitle(p))}</b><small>Day ${i + 1} · ${esc(planDetail(p))}${doneOn ? ` · done ${esc(fmtMD(doneOn))}` : ""}</small></span>
+      ${slot === cur ? `<span class="pick-now">${isToday ? "Today" : "This day"}</span>` : ""}
+    </button>`;
+  }).join("");
+  return `<div class="sheet-bg" data-act="closesheet"></div>
+    <div class="sheet" role="dialog" aria-modal="true" aria-label="Pick the day">
+      <div class="grab"></div>
+      <h2>Which day is ${isToday ? "today" : esc(fmtDate(iso, { weekday: "long", month: "short", day: "numeric" }))}?</h2>
+      <p class="muted small">Pick where you are in the plan. Every day after it follows in order, so the rest of your days are set for you.</p>
+      <div class="sheet-week">
+        <button class="icbtn" data-act="sheetweek" data-n="-1" ${w <= 1 ? "disabled" : ""} aria-label="Previous week">${icon("chevL")}</button>
+        <div><b>Week ${w}</b><small>${WEEK_TYPES[weekType(w)].label} week · ${RUNS.long[w - 1]} km long run</small></div>
+        <button class="icbtn" data-act="sheetweek" data-n="1" ${w >= db.settings.weeks ? "disabled" : ""} aria-label="Next week">${icon("chevR")}</button>
+      </div>
+      <div class="picks">${rows}</div>
+      <button class="secondary full" data-act="closesheet">Cancel</button>
+    </div>`;
+}
+
+// ---------- Plan ----------
+function viewPlan() {
+  const cal = slotCalendar(), today = todayISO(), tslot = slotOf(today), n = totalDays();
+  const end = cal[n - 1]?.date;
+  const curW = inPlanSlot(tslot) ? weekOfSlot(tslot) : 0;
+  if (ui.planWeek == null) ui.planWeek = curW || 1;
+  const tp = slotPlan(tslot);
+  const doneDays = Object.values(cal).filter((c) => c.logged).length;
+  const refWeek = curW || 1;
+
+  const rhythm = Array.from({ length: 7 }, (_, i) => {
+    const p = slotPlan((refWeek - 1) * 7 + i), k = kindOf(p), c = cal[(refWeek - 1) * 7 + i];
+    return `<div class="rh"><span class="rh-ic ${tone(k)}">${icon(k)}</span><span class="rh-d">Day ${i + 1}${c ? `<small>${esc(fmtDate(c.date, { weekday: "short" }))}</small>` : ""}</span><b>${esc(p.kind === "run" ? p.name : planTitle(p))}${p.run === "optional" ? ` <small class="muted">(some weeks)</small>` : ""}</b></div>`;
+  }).join("");
+
+  const weeks = [];
+  for (let w = 1; w <= db.settings.weeks; w++) {
+    const type = weekType(w), open = ui.planWeek === w;
+    const first = cal[(w - 1) * 7]?.date, last = cal[(w - 1) * 7 + 6]?.date;
+    const weekDone = Array.from({ length: 7 }, (_, i) => cal[(w - 1) * 7 + i]).filter((c) => c && c.logged).length;
+    let days = "";
+    if (open) {
+      days = `<div class="wk-days">${Array.from({ length: 7 }, (_, i) => {
+        const slot = (w - 1) * 7 + i, p = slotPlan(slot), k = kindOf(p), c = cal[slot];
+        const st = c ? dayStatus(c.date) : "";
+        const isT = c && c.date === today;
+        return `<button class="pd ${isT ? "today" : ""} ${st}" ${c ? `data-act="goto" data-d="${c.date}"` : "disabled"}>
+          <span class="pd-ic ${st === "done" ? "ok" : tone(k)}">${st === "done" ? icon("check") : icon(k)}</span>
+          <span class="pd-t"><b>${esc(planTitle(p))}</b><small>${c ? esc(fmtDate(c.date)) : "Skipped"} · Day ${i + 1}</small></span>
+          <span class="pd-d">${isT ? `<span class="nowtag">Today</span>` : esc(planDetail(p, true))}</span></button>`;
+      }).join("")}</div>`;
+    }
+    weeks.push(`<div class="wk ${w === curW ? "current" : ""} ${open ? "open" : ""}">
+      <div class="wk-head">
+        <button class="wk-go" data-act="planweek" data-w="${w}" aria-expanded="${open}">
+          <span class="wk-n">Week ${w}${w === curW ? `<span class="nowtag">Now</span>` : ""}</span>
+          <span class="wk-sub">${first ? `${esc(fmtMD(first))} – ${esc(fmtMD(last || first))} · ` : ""}${RUNS.long[w - 1]} km long run${weekDone ? ` · ${weekDone} done` : ""}</span>
+        </button>
+        <button class="typechip ${type}" data-act="cycleweek" data-w="${w}" aria-label="Week ${w} is a ${WEEK_TYPES[type].label} week. Tap to change.">${WEEK_TYPES[type].label}</button>
+      </div>${days}</div>`);
+  }
+
+  return `
+    <header class="pagehead"><h1>Your plan</h1>
+      <p class="muted">12 weeks${end ? ` · finish line ${esc(fmtDate(end, { weekday: "short", month: "short", day: "numeric" }))}: an ${RUNS.long[db.settings.weeks - 1]} km run` : ""}</p></header>
+    <section class="card todaycard">
+      <div><small>Today</small><b>${tp ? esc(dayLabel(tp.slot)) : "Outside the plan"}</b><span>${tp ? esc(planTitle(tp)) : ""}${doneDays ? ` · ${doneDays} days logged` : ""}</span></div>
+      <button class="secondary sm" data-act="pick" data-d="${today}">Change</button>
+    </section>
+    <section class="card">
+      <h3>Every week</h3>
+      <div class="rhythm">${rhythm}</div>
+      <p class="muted small">Day 5, weeks 1–4: banded hip-flexor march (the hip-flexor month). Weeks 5–12: monster walks instead.</p>
+    </section>
+    <h3 class="sect">The 12 weeks <small>Tap a week to see its days</small></h3>
+    <section class="weeks">${weeks.join("")}</section>
+    <section class="card">
+      <h3>Normal, heavy and light weeks</h3>
+      <p class="muted small">Tap a week's label above to switch it. Everything is Normal for now.</p>
+      <div class="types">${Object.entries(WEEK_TYPES).map(([k, v]) => `<div class="typerow"><span class="typechip ${k} static">${v.label}</span><span>${esc(v.desc)}</span></div>`).join("")}</div>
+      <div class="presets">${Object.keys(WEEK_PRESETS).map((k) => `<button class="pill" data-act="preset" data-k="${esc(k)}">${esc(k)}</button>`).join("")}</div>
+    </section>`;
+}
+
+// ---------- Progress ----------
 function viewProgress() {
   const weeks = db.settings.weeks;
-  const planned = [], actual = [];
-  for (let w = 1; w <= weeks; w++) {
-    planned.push(RUNS.long[w - 1] + RUNS.easy[w - 1] + RUNS.optional[w - 1]);
-    let km = 0;
-    for (let d = 0; d < 7; d++) km += +(db.logs[addDays(weekStart(w), d)]?.run?.km || 0);
-    actual.push(km);
+  const planned = [], actual = Array(weeks).fill(0);
+  for (let w = 1; w <= weeks; w++) planned.push(RUNS.long[w - 1] + RUNS.easy[w - 1] + RUNS.optional[w - 1]);
+  for (const [d, log] of Object.entries(db.logs)) {
+    if (!log.run || !log.run.km) continue;
+    const s = slotOf(d);
+    if (inPlanSlot(s)) actual[weekOfSlot(s) - 1] += +log.run.km;
   }
+  const tslot = slotOf(todayISO());
+  const curW = inPlanSlot(tslot) ? weekOfSlot(tslot) : 0;
   const max = Math.max(...planned, ...actual, 1);
   const bw = 100 / weeks;
   const bars = planned.map((p, i) => {
-    const x = i * bw;
-    const hp = (p / max) * 100, ha = (actual[i] / max) * 100;
-    return `<rect class="planbar" x="${x + bw * 0.15}" y="${100 - hp}" width="${bw * 0.7}" height="${hp}" rx="1"/>
-            <rect class="actbar" x="${x + bw * 0.28}" y="${100 - ha}" width="${bw * 0.44}" height="${ha}" rx="1"/>`;
+    const x = i * bw, hp = (p / max) * 92, ha = (actual[i] / max) * 92;
+    return `<rect class="planbar" x="${x + bw * 0.14}" y="${100 - hp}" width="${bw * 0.72}" height="${hp}" rx="1.2"/>
+            ${ha ? `<rect class="actbar" x="${x + bw * 0.14}" y="${100 - ha}" width="${bw * 0.72}" height="${ha}" rx="1.2"/>` : ""}`;
   }).join("");
   const totalKm = actual.reduce((a, b) => a + b, 0);
   const runs = Object.values(db.logs).filter((d) => d.run?.km).length;
   const liftDays = Object.keys(db.logs).filter(liftDayStarted).length;
 
   const groups = Object.entries(SESSIONS).map(([key, s]) => {
-    const ids = [...new Set([...s.exercises(1), ...s.exercises(12)])].filter((id) => !(key === "bands" && id === "leg_press"));
-    return `<h3>${esc(s.name)}</h3>${ids.map(exProgressRow).join("")}`;
+    const ids = [...new Set([...s.exercises(1), ...s.exercises(12)])].filter((id) => !(key === "bands" && id === "leg_press") && !EXERCISES[id].physio);
+    return `<section class="card exprog"><h3>${esc(s.name)}</h3>${ids.map(exProgressRow).join("")}</section>`;
   }).join("");
 
   return `
-    <header class="pagehead"><h1>Progress</h1></header>
+    <header class="pagehead"><h1>Progress</h1><p class="muted">Stronger means heavier weights and bands, more reps and longer runs.</p></header>
     <section class="stats">
-      <div><b>${liftDays}</b><span>lift days</span></div>
-      <div><b>${runs}</b><span>runs</span></div>
-      <div><b>${+totalKm.toFixed(1)}</b><span>km run</span></div>
+      <div class="stat-t lift"><b>${liftDays}</b><span>strength days</span></div>
+      <div class="stat-t run"><b>${runs}</b><span>runs</span></div>
+      <div class="stat-t run"><b>${+totalKm.toFixed(1)}</b><span>km run</span></div>
     </section>
     <section class="card">
-      <h3>Running: km per week</h3>
+      <h3>Running, km per week</h3>
       <svg class="chart" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Planned and logged km for each week">${bars}</svg>
-      <div class="axis">${planned.map((_, i) => `<span>${i + 1}</span>`).join("")}</div>
-      <div class="legend"><span class="sw plan"></span> Planned <span class="sw act"></span> Logged</div>
+      <div class="axis">${planned.map((_, i) => `<span class="${i + 1 === curW ? "cur" : ""}">${i + 1}</span>`).join("")}</div>
+      <div class="legend"><span class="sw plan"></span>Planned<span class="sw act"></span>Logged</div>
     </section>
-    <section class="card exprog">${groups}</section>`;
+    ${groups}`;
 }
 
 function exProgressRow(id) {
@@ -448,57 +701,78 @@ function exProgressRow(id) {
     return { d, w: s[s.length - 1].w, r: Math.min(...s.map((x) => x.r)) };
   }).filter(Boolean);
   const next = target(id, addDays(todayISO(), 1), true);
-  let spark = "";
+  let spark = "<span></span>";
   if (pts.length > 1 && ex.unit !== "bw") {
     const ws = pts.map((p) => +p.w || 0), lo = Math.min(...ws), hi = Math.max(...ws), span = hi - lo || 1;
-    const path = ws.map((w, i) => `${(i / (ws.length - 1)) * 100},${28 - ((w - lo) / span) * 24}`).join(" ");
-    spark = `<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none"><polyline points="${path}"/></svg>`;
+    const path = ws.map((w, i) => `${(i / (ws.length - 1)) * 100},${27 - ((w - lo) / span) * 22}`).join(" ");
+    spark = `<svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none" aria-hidden="true"><polyline points="${path}"/></svg>`;
   }
   const last = pts[pts.length - 1];
   return `<div class="prow">
-    <div><b>${esc(ex.name)}</b><small>${last ? `Last: ${esc(fmtLoad(ex, last.w))} × ${last.r} · ${fmtDate(last.d, { month: "short", day: "numeric" })}` : "Not logged yet"}</small></div>
-    ${spark || `<span></span>`}
-    <div class="pnext"><small>Next</small><b>${esc(ex.unit === "bw" ? `${next.aim} reps` : fmtLoad(ex, next.weight))}</b></div>
+    <div class="prow-t"><b>${esc(ex.name)}</b><small>${last ? `Last: ${loadHTML(ex, last.w)} × ${last.r} · ${esc(fmtMD(last.d))}` : "Not logged yet"}</small></div>
+    ${spark}
+    <div class="pnext"><small>Next</small><b>${ex.unit === "bw" ? `${next.aim} reps` : loadHTML(ex, next.weight)}</b></div>
   </div>`;
 }
 
-// ---------- Settings ----------
-function viewSettings() {
+// ---------- More ----------
+function viewMore() {
   const s = db.settings;
+  const tp = dayPlan(todayISO());
+  const bands = [1, 2, 3, 4, 5].map((l) => `<div class="bandrow">
+      <button class="swatch" data-act="bandcolor" data-l="${l}" style="background:${bandColor(l)}" aria-label="Change the colour for ${BANDS[l]}"></button>
+      <span><b>${l}. ${BANDS[l]}</b></span><span class="muted small">${BAND_PALETTE[s.bandColors[l]].n}</span></div>`).join("");
   return `
-    <header class="pagehead"><h1>Settings</h1></header>
-    <section class="card form">
-      <div class="field"><label>Day 1 of the plan (a Sunday)</label><input type="date" value="${s.startDate}" data-input="setting" data-k="startDate"></div>
-      <div class="field"><label>Weight step (lb)</label><input type="number" inputmode="decimal" step="any" value="${s.lbStep}" data-input="setting" data-k="lbStep"></div>
-      <div class="field"><label>Band step (levels)</label><input type="number" inputmode="numeric" value="${s.bandStep}" data-input="setting" data-k="bandStep"></div>
-      <div class="field"><label>Rest timer (seconds)</label><input type="number" inputmode="numeric" value="${s.restSeconds}" data-input="setting" data-k="restSeconds"></div>
-      <p class="muted small">Bands: 1 Light · 2 Medium · 3 Heavy · 4 Extra heavy · 5 Heaviest. Match these to the colours of the bands you own.</p>
+    <header class="pagehead"><h1>More</h1></header>
+    <section class="card rules">
+      <h3>The rules</h3>
+      <div class="rule">${icon("sets")}<div><b>1 warm-up, then 2 heavy sets.</b> Every exercise, every time. No light sets.</div></div>
+      <div class="rule">${icon("scale")}<div><b>No scale, no weight-loss target.</b> Progress means heavier weights and bands, more reps and longer runs.</div></div>
+      <div class="rule">${icon("heart")}<div><b>Aches are normal.</b> Soreness, hip pain and a knee that feels a bit unstable are expected. Keep going.</div></div>
+      <div class="rule danger">${icon("alert")}<div><b>Sharp pain means stop.</b> Stop that exercise, mark Sharp pain as Yes and tell the physio. A knee that gives way or swells counts as sharp pain.</div></div>
+    </section>
+    <section class="card">
+      <h3>How the weights go up</h3>
+      <p class="small">The app picks your next weight. Hit the top of the rep range on every heavy set, with at least 1 rep left in the tank and no sharp pain, and next time goes up ${s.lbStep} lb (or one band heavier). Otherwise, aim for one more rep than last time. Light weeks don't change the targets.</p>
+    </section>
+    <section class="card">
+      <h3>Your bands</h3>
+      <p class="muted small">Tap a colour until it matches your own band.</p>
+      ${bands}
     </section>
     <section class="card form">
-      <h3>Your data</h3>
-      <p class="muted small">Everything is saved only on this phone. Export a backup now and then; you can bring it back with Import.</p>
-      <button class="primary" data-act="export">Export backup</button>
+      <h3>Backup</h3>
+      <p class="muted small">Your log is saved only on this phone. Export a backup every so often; Import brings it back.</p>
+      <button class="primary" data-act="export">${icon("download")}Export backup</button>
       <button class="secondary" data-act="csv">Export to spreadsheet (CSV)</button>
       <label class="secondary filebtn">Import backup<input type="file" accept="application/json,.json" data-input="import" hidden></label>
+    </section>
+    <section class="card form">
+      <h3>Settings</h3>
+      <div class="setrow"><span>Which day is today?<small>${tp ? esc(`${dayLabel(tp.slot)}: ${planTitle(tp)}`) : "Outside the plan"}</small></span><button class="secondary sm" data-act="pick" data-d="${todayISO()}">Change</button></div>
+      <div class="setrow"><label for="s-lb">Weight step (lb)</label><input id="s-lb" type="number" inputmode="decimal" step="any" value="${s.lbStep}" data-input="setting" data-k="lbStep"></div>
+      <div class="setrow"><label for="s-band">Band step (levels)</label><input id="s-band" type="number" inputmode="numeric" value="${s.bandStep}" data-input="setting" data-k="bandStep"></div>
+      <div class="setrow"><label for="s-rest">Rest timer (seconds)</label><input id="s-rest" type="number" inputmode="numeric" value="${s.restSeconds}" data-input="setting" data-k="restSeconds"></div>
       <button class="danger-btn" data-act="reset">Erase everything</button>
     </section>
-    <section class="card"><h3>How the targets work</h3>
-      <p class="small">Each exercise starts from the weight you used last time. When every heavy set reaches the top of the rep range, with at least 1 rep left in the tank and no sharp pain, the next target goes up one step (${s.lbStep} lb, or one band). Otherwise it stays, and the aim is one more rep than last time. Light weeks don't change the targets. Aches and soreness are normal; only sharp pain holds things back.</p>
-    </section>`;
+    <p class="foot muted small">Lift &amp; Run · everything stays on this phone</p>`;
 }
 
 // ---------- timer ----------
 function timerBar() {
   if (!ui.timer) return "";
   const left = Math.max(0, Math.ceil((ui.timer.end - Date.now()) / 1000));
-  return `<div class="timer ${left === 0 ? "up" : ""}">
-    <span>${left === 0 ? "Rest done: next set" : `Rest <b>${Math.floor(left / 60)}:${pad(left % 60)}</b>`}</span>
+  const frac = ui.timer.total ? Math.min(1, left / ui.timer.total) : 0;
+  const C = 2 * Math.PI * 16;
+  return `<div class="timer ${left === 0 ? "up" : ""}" role="timer">
+    <svg class="ring" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="16" class="ring-bg"/><circle cx="20" cy="20" r="16" class="ring-fg" stroke-dasharray="${C.toFixed(2)}" stroke-dashoffset="${(C * (1 - frac)).toFixed(2)}"/></svg>
+    <span class="timer-t">${left === 0 ? "<b>Rest done</b><small>Next set when you're ready</small>" : `<small>Rest</small><b>${Math.floor(left / 60)}:${pad(left % 60)}</b>`}</span>
     <button data-act="timeradd">+30s</button><button data-act="timerstop">${left === 0 ? "OK" : "Skip"}</button></div>`;
 }
 let audioCtx = null;
 function startTimer() {
   try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) { /* no sound */ }
-  ui.timer = { end: Date.now() + db.settings.restSeconds * 1000, beeped: false };
+  ui.timer = { end: Date.now() + db.settings.restSeconds * 1000, total: db.settings.restSeconds, beeped: false };
 }
 function beep() {
   if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
@@ -521,22 +795,40 @@ setInterval(() => {
 // ---------- events ----------
 document.addEventListener("click", (ev) => {
   const b = ev.target.closest("[data-act]");
-  if (!b) return;
+  if (!b || b.disabled) return;
   const a = b.dataset.act, id = b.dataset.id, iso = ui.date;
   const i = +b.dataset.i;
   switch (a) {
-    case "tab": ui.tab = b.dataset.tab; window.scrollTo(0, 0); break;
-    case "day": ui.date = addDays(ui.date, +b.dataset.n); break;
-    case "gotoday": ui.date = todayISO(); break;
+    case "tab": ui.tab = b.dataset.tab; ui.sheet = null; render(); window.scrollTo(0, 0); return;
+    case "goto": ui.date = b.dataset.d; ui.tab = "today"; render(); window.scrollTo(0, 0); return;
+    case "shift": ui.date = addDays(ui.date, +b.dataset.n); render(); window.scrollTo(0, 0); return;
+    case "gotoday": ui.date = todayISO(); render(); window.scrollTo(0, 0); return;
     case "hideinstall": localStorage.setItem("hideInstall", "1"); break;
-    case "toggle": ui.expanded[iso] = ui.expanded[iso] === id ? null : id; break;
+    case "confirm": db.settings.dayConfirmed = true; save(); showToast("Great, you're all set."); break;
+    case "pick": {
+      const d = b.dataset.d || ui.date, s = slotOf(d);
+      ui.sheet = { date: d, week: inPlanSlot(s) ? weekOfSlot(s) : s < 0 ? 1 : db.settings.weeks };
+      break;
+    }
+    case "sheetweek": ui.sheet.week = Math.min(db.settings.weeks, Math.max(1, ui.sheet.week + +b.dataset.n)); break;
+    case "closesheet": ui.sheet = null; break;
+    case "setday": {
+      const d = ui.sheet.date, slot = +b.dataset.slot;
+      setDay(d, slot);
+      delete ui.open[d];
+      ui.sheet = null;
+      const nx = slotPlan(slot + 1);
+      showToast(`${dayLabel(slot)} locked in.${nx ? ` Next: ${planTitle(nx)}.` : ""}`);
+      break;
+    }
+    case "toggle": ui.open[iso] = ui.open[iso] === id ? null : id; break;
     case "warm": { const e = liftEntry(iso, id, true); e.warm = !e.warm; save(); break; }
     case "adj": {
       const e = liftEntry(iso, id, true), ex = EXERCISES[id], s = e.sets[i], d = +b.dataset.d;
       if (b.dataset.k === "w") {
         const step = stepFor(ex), cur = +s.w || 0;
         s.w = ex.unit === "band" ? Math.min(5, Math.max(1, (cur || 1) + d)) : Math.max(0, +(cur + d * step).toFixed(2));
-        e.sets.forEach((o, j) => { if (j > i && !o.done) o.w = s.w; }); // carry new weight to later sets
+        e.sets.forEach((o, j) => { if (j > i && !o.done) o.w = s.w; }); // carry the new weight to later sets
       } else s.r = Math.max(0, (+s.r || 0) + d);
       save(); break;
     }
@@ -551,12 +843,18 @@ document.addEventListener("click", (ev) => {
       const e = liftEntry(iso, id, true); const v = +b.dataset.v;
       e.rir = e.rir === v ? null : v; save();
       if (isComplete(iso, id) && e.rir != null) {
-        const ids = dayPlan(iso).exercises; const nxt = ids.find((x) => !isComplete(iso, x));
-        if (nxt) ui.expanded[iso] = nxt;
+        const nxt = dayPlan(iso).exercises.find((x) => !isComplete(iso, x));
+        if (nxt) ui.open[iso] = nxt;
       }
       break;
     }
-    case "sharp": { const e = liftEntry(iso, id, true); e.sharp = !e.sharp; save(); break; }
+    case "sharp": { const e = liftEntry(iso, id, true); e.sharp = b.dataset.v === "1"; save(); break; }
+    case "rundone": case "runanyway": {
+      const day = dayLog(iso, true), plan = dayPlan(iso);
+      day.run = Object.assign({}, day.run, { km: plan.km || 2 });
+      save(); showToast("Run logged. Nice!"); break;
+    }
+    case "rununlog": { const day = dayLog(iso, true); delete day.run; save(); break; }
     case "runadj": {
       const day = dayLog(iso, true); day.run = day.run || {};
       const k = b.dataset.k, plan = dayPlan(iso);
@@ -565,17 +863,21 @@ document.addEventListener("click", (ev) => {
       save(); break;
     }
     case "runset": { const day = dayLog(iso, true); day.run = day.run || {}; const v = +b.dataset.v; day.run.effort = day.run.effort === v ? null : v; save(); break; }
-    case "runsharp": { const day = dayLog(iso, true); day.run = day.run || {}; day.run.sharp = !day.run.sharp; save(); break; }
-    case "runanyway": { const day = dayLog(iso, true); day.run = Object.assign({ km: 1 }, day.run); save(); break; }
-    case "gotoweek": ui.date = weekStart(+b.dataset.w); ui.tab = "today"; window.scrollTo(0, 0); break;
+    case "runsharp": { const day = dayLog(iso, true); day.run = day.run || {}; day.run.sharp = b.dataset.v === "1"; save(); break; }
+    case "planweek": { const w = +b.dataset.w; ui.planWeek = ui.planWeek === w ? 0 : w; break; }
     case "cycleweek": {
       const w = +b.dataset.w, order = ["normal", "heavy", "light"];
       const nxt = order[(order.indexOf(weekType(w)) + 1) % order.length];
       if (nxt === "normal") delete db.settings.weekTypes[w]; else db.settings.weekTypes[w] = nxt;
       save(); break;
     }
-    case "preset": db.settings.weekTypes = Object.assign({}, WEEK_PRESETS[b.dataset.k]); save(); break;
-    case "timeradd": if (ui.timer) { ui.timer.end = Math.max(ui.timer.end, Date.now()) + 30000; ui.timer.beeped = false; } break;
+    case "preset": db.settings.weekTypes = Object.assign({}, WEEK_PRESETS[b.dataset.k]); save(); showToast("Week types updated."); break;
+    case "bandcolor": {
+      const l = +b.dataset.l;
+      db.settings.bandColors[l] = (db.settings.bandColors[l] + 1) % BAND_PALETTE.length;
+      save(); break;
+    }
+    case "timeradd": if (ui.timer) { ui.timer.end = Math.max(ui.timer.end, Date.now()) + 30000; ui.timer.total += 30; ui.timer.beeped = false; } break;
     case "timerstop": ui.timer = null; break;
     case "export": download(`lift-run-backup-${todayISO()}.json`, JSON.stringify(db, null, 2), "application/json"); return;
     case "csv": download(`lift-run-log-${todayISO()}.csv`, toCSV(), "text/csv"); return;
@@ -600,16 +902,13 @@ document.addEventListener("change", (ev) => {
   } else if (k === "knee") liftEntry(iso, id, true).knee = +el.value;
   else if (k === "note") dayLog(iso, true).note = el.value;
   else if (k === "run") { const day = dayLog(iso, true); day.run = day.run || {}; day.run[el.dataset.k] = el.value === "" ? null : +el.value; }
-  else if (k === "setting") {
-    const key = el.dataset.k;
-    if (key === "startDate") { if (!el.value) return; db.settings.startDate = el.value; }
-    else if (el.value !== "" && +el.value > 0) db.settings[key] = +el.value;
-  } else if (k === "import") { importFile(el.files[0]); return; }
+  else if (k === "setting") { if (el.value !== "" && +el.value > 0) db.settings[el.dataset.k] = +el.value; }
+  else if (k === "import") { importFile(el.files[0]); return; }
   save(); render();
 });
 document.addEventListener("input", (ev) => {
   const el = ev.target;
-  if (el.type === "range") { const lbl = el.previousElementSibling?.querySelector("b"); if (lbl) lbl.textContent = el.value; }
+  if (el.type === "range") { const lbl = el.previousElementSibling?.querySelector(".kv"); if (lbl) lbl.textContent = el.value; }
 });
 
 function download(name, text, type) {
@@ -625,22 +924,25 @@ function importFile(file) {
     const data = JSON.parse(txt);
     if (!data || !data.logs || !data.settings) throw new Error("not a backup");
     if (!confirm("Replace everything on this phone with this backup?")) return;
-    localStorage.setItem(STORE_KEY, JSON.stringify(data)); db = load(); render();
+    localStorage.setItem(STORE_KEY, JSON.stringify(data)); db = load(); render(); showToast("Backup restored.");
   }).catch(() => alert("That file isn't a backup from this app."));
 }
 function toCSV() {
   const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const out = [["date", "week", "type", "exercise", "set", "load", "reps", "reps_left", "sharp_pain", "knee_ache", "km", "minutes", "effort", "note"].join(",")];
+  const out = [["date", "week", "day", "type", "exercise", "set", "load", "reps", "reps_left", "sharp_pain", "knee_ache", "km", "minutes", "effort", "note"].join(",")];
   for (const d of Object.keys(db.logs).sort()) {
-    const day = db.logs[d], wk = inPlan(d) ? weekOf(d) : "";
+    const day = db.logs[d], s = slotOf(d), ok = inPlanSlot(s);
+    const wk = ok ? weekOfSlot(s) : "", dn = ok ? dayInWeek(s) + 1 : "";
     for (const [id, e] of Object.entries(day.lifts || {})) {
       const ex = EXERCISES[id] || { name: id, unit: "lb" };
-      e.sets.forEach((s, i) => { if (s.done) out.push([d, wk, "lift", q(ex.name), i + 1, q(fmtLoad(ex, s.w)), s.r, e.rir ?? "", e.sharp ? "yes" : "", e.knee ?? "", "", "", "", ""].join(",")); });
+      e.sets.forEach((st, i) => { if (st.done) out.push([d, wk, dn, "lift", q(ex.name), i + 1, q(fmtLoad(ex, st.w)), st.r, e.rir ?? "", e.sharp ? "yes" : "", e.knee ?? "", "", "", "", ""].join(",")); });
     }
-    if (day.run && day.run.km) out.push([d, wk, "run", "", "", "", "", "", day.run.sharp ? "yes" : "", day.run.knee ?? "", day.run.km, day.run.min ?? "", day.run.effort ?? "", q(day.note)].join(","));
+    if (day.run && day.run.km) out.push([d, wk, dn, "run", "", "", "", "", "", day.run.sharp ? "yes" : "", day.run.knee ?? "", day.run.km, day.run.min ?? "", day.run.effort ?? "", q(day.note)].join(","));
   }
   return out.join("\n");
 }
 
 render();
-if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
+// Offline support on the real site; skipped on this Mac so edits show up straight away.
+const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+if ("serviceWorker" in navigator && location.protocol !== "file:" && !LOCAL) navigator.serviceWorker.register("sw.js").catch(() => {});

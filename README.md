@@ -5,19 +5,28 @@ accounts: plain HTML, CSS and JavaScript in `app/`.
 
 ## What it does
 
-- **Today** opens on the day's session (Sun glutes, Mon upper, Tue long run,
-  Wed rest, Thu bands + leg press, Fri easy run, Sat optional run).
-- Each exercise shows the target weight or band and the reps to aim for. Log a
-  warm-up, then each heavy set, the reps left in the tank, sharp pain yes/no and
-  knee ache (tracking only). A rest timer starts after each set.
+- **Today** opens on the day's session, with the week laid out in a strip above it.
+  The plan is a fixed order of days: Day 1 heavy glutes, Day 2 upper body + core,
+  Day 3 long easy run, Day 4 piano / rest, Day 5 bands + leg press, Day 6 easy run,
+  Day 7 optional short run.
+- **Pick your day**: tap the "Week 1 · Day 2" button at the top (or Change on the
+  Plan tab) and choose which plan day today is. Every later day follows in order, so
+  missing a day or starting late just shifts the rest. Days already logged keep
+  their place. The first time the app opens it asks her to confirm the day.
+- Each exercise shows the target weight or band and the reps to aim for. Log the
+  warm-up, then each heavy set; a rest timer starts after each set. After the first
+  heavy set the card asks for reps left in the tank, sharp pain yes/no and knee
+  ache (tracking only).
 - **Targets** follow the spreadsheet's rules: go up one step (2.5 lb or one
   band) when every heavy set reaches the top of the rep range with at least 1
   rep left and no sharp pain. Otherwise aim for one more rep than last time.
-- **Plan** lets you mark any week Normal, Heavy (3 heavy sets) or Light (about
-  70%, one band lighter, targets don't move). One tap applies a heavy/light wave.
+- **Plan** shows all 12 weeks with the date each day lands on, and lets you mark
+  any week Normal, Heavy (3 heavy sets) or Light (about 70%, one band lighter,
+  targets don't move). One tap applies a heavy/light wave.
 - **Progress** shows planned vs logged km per week and each exercise's last and
   next load.
-- **Settings**: start date, step sizes, rest time, backup export/import, CSV.
+- **More**: the rules (sets, no scale, pain), how targets go up, band colours (tap
+  to match her own bands), backup export/import, CSV, step sizes and rest time.
 
 Data is stored only in the phone's browser (localStorage). Add the app to the
 Home Screen so iOS keeps it, and export a backup now and then.
@@ -26,7 +35,8 @@ Home Screen so iOS keeps it, and export a backup now and then.
 
 Everything about the plan lives in `app/plan.js`: exercises, rep ranges,
 starting weights, the weekly layout and run distances. Day 1 (Dec 20, 2026) is
-pre-loaded from the spreadsheet.
+pre-loaded from the spreadsheet and is where the schedule starts until she picks
+another day.
 
 ## Run it on this Mac
 
@@ -34,8 +44,9 @@ pre-loaded from the spreadsheet.
 python3 -m http.server 5178 --directory app
 ```
 
-Then open http://localhost:5178. After changing files, bump `CACHE` in
-`app/sw.js` so installed copies pick up the new version.
+Then open http://localhost:5178. The offline cache is skipped on localhost, so
+edits show up on reload. After changing files, bump `CACHE` in `app/sw.js` so
+installed copies pick up the new version.
 
 ## Hosting
 
