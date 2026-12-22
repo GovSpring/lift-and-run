@@ -39,9 +39,9 @@ keeps its own log, so export from the browser first and import it there.
 ## Changing the plan
 
 Everything about the plan lives in `app/plan.js`: exercises, rep ranges,
-starting weights, the weekly layout and run distances. Day 1 (Dec 20, 2026) is
-pre-loaded from the spreadsheet and is where the schedule starts until she picks
-another day.
+starting weights, the weekly layout and run distances. The schedule
+starts on Day 1 (Dec 20, 2026) until she picks another day. No workouts are
+pre-loaded: this repo is public, so logged results stay out of it.
 
 ## Run it on this Mac
 

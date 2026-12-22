@@ -48,7 +48,7 @@ const ui = { tab: "today", date: todayISO(), open: {}, timer: null, sheet: null,
 function load() {
   let data = null;
   try { data = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { data = null; }
-  if (!data || typeof data !== "object") data = { settings: {}, logs: structuredClone(SEED_LOGS) };
+  if (!data || typeof data !== "object") data = { settings: {}, logs: {} };
   data.settings = Object.assign({}, DEFAULT_SETTINGS, data.settings || {});
   const s = data.settings;
   s.weekTypes = s.weekTypes || {};

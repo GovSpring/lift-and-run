@@ -79,19 +79,3 @@ const DEFAULT_SETTINGS = {
   restSeconds: 90,
   weekTypes: {},
 };
-
-// Day 1 (Sun Dec 20, 2026) as logged in the spreadsheet: 3 working sets each, RIR not recorded.
-const SEED_LOGS = {
-  "2026-12-20": {
-    done: true,
-    seeded: true,
-    lifts: {
-      glute_bridge:  { sets: [[30, 8], [30, 8], [30, 8]] },
-      rdl:           { sets: [[35, 12], [35, 12], [35, 12]] },
-      split_squat:   { sets: [[30, 10], [30, 10], [30, 10]] },
-      ham_curl:      { sets: [[40, 10], [40, 10], [40, 10]] },
-      hip_abduction: { sets: [[25, 12], [25, 12], [25, 12]] },
-      leg_press:     { sets: [[50, 8], [50, 8], [50, 8]] },
-    },
-  },
-};

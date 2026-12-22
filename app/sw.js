@@ -1,6 +1,6 @@
 // Offline support. Online, every file comes fresh from the site (so updates show straight
 // away) and a copy is kept. Offline, or if the network takes too long, the copy is used.
-const CACHE = "lift-run-v4";
+const CACHE = "lift-run-v5";
 const FILES = ["./", "index.html", "styles.css", "plan.js", "app.js", "manifest.webmanifest",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"];
 const NETWORK_WAIT_MS = 3500;
