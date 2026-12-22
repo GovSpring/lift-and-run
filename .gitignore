@@ -1,4 +1,7 @@
-# Private: keep the spreadsheet and local tool settings out of the public repo
+# Private: keep the spreadsheet, project notes and local tool settings out of the public repo
+Knowledge Base/
+Source documents/
+CLAUDE.md
 *.xlsx
 .claude/
 .DS_Store

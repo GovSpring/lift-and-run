@@ -14,22 +14,27 @@ accounts: plain HTML, CSS and JavaScript in `app/`.
   missing a day or starting late just shifts the rest. Days already logged keep
   their place. The first time the app opens it asks her to confirm the day.
 - Each exercise shows the target weight or band and the reps to aim for. Log the
-  warm-up, then each heavy set; a rest timer starts after each set. After the first
-  heavy set the card asks for reps left in the tank, sharp pain yes/no and knee
-  ache (tracking only).
+  warm-up, then each heavy set. For one-sided exercises, one check covers both sides.
+  After the first heavy set the card asks about sharp pain first, then reps left in
+  the tank, then knee ache (tracking only). Sharp pain starts blank, and the card
+  stays open until it's answered.
+- **Rest timer**: starts after each set and keeps the screen on while it runs (on
+  iPhone, needs iOS 18.4 or later once installed). Tap it for a full-screen countdown.
 - **Targets** follow the spreadsheet's rules: go up one step (2.5 lb or one
   band) when every heavy set reaches the top of the rep range with at least 1
-  rep left and no sharp pain. Otherwise aim for one more rep than last time.
+  rep left and sharp pain answered No. Otherwise aim for one more rep than last time.
 - **Plan** shows all 12 weeks with the date each day lands on, and lets you mark
-  any week Normal, Heavy (3 heavy sets) or Light (about 70%, one band lighter,
-  targets don't move). One tap applies a heavy/light wave.
+  any week Normal, Heavy (3 heavy sets) or Form focus (about 70%, one band lighter,
+  targets don't move). One tap applies a heavy/form-focus wave.
 - **Progress** shows planned vs logged km per week and each exercise's last and
   next load.
 - **More**: the rules (sets, no scale, pain), how targets go up, band colours (tap
-  to match her own bands), backup export/import, CSV, step sizes and rest time.
+  to match her own bands), Home Screen steps, backup export/import with the date of
+  the last backup, CSV, step sizes and rest time.
 
 Data is stored only in the phone's browser (localStorage). Add the app to the
-Home Screen so iOS keeps it, and export a backup now and then.
+Home Screen so iOS keeps it, and export a backup now and then. The Home Screen copy
+keeps its own log, so export from the browser first and import it there.
 
 ## Changing the plan
 

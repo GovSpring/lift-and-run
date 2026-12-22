@@ -59,15 +59,16 @@ const RUNS = {
   optional: [0, 0, 0, 0, 2, 2, 2, 0, 2, 2, 2, 0],
 };
 
+// "light" is the saved key for Form focus weeks; renaming it would lose weeks already marked.
 const WEEK_TYPES = {
   normal: { label: "Normal", short: "N", heavySets: 2, desc: "1 warm-up set, then 2 heavy sets at the target weight." },
   heavy:  { label: "Heavy",  short: "H", heavySets: 3, desc: "1 warm-up set, then 3 heavy sets. Push hard; these weeks drive progress." },
-  light:  { label: "Light",  short: "L", heavySets: 2, lightFactor: 0.7, desc: "1 warm-up set, then 2 easy sets at about 70% (one band lighter). Aim for the top of the rep range. Light weeks don't move the targets." },
+  light:  { label: "Form focus", short: "F", heavySets: 2, lightFactor: 0.7, desc: "1 warm-up set, then 2 sets at about 70% (one band lighter). Slow, clean reps to the top of the range. Form focus weeks don't move the targets." },
 };
 
 const WEEK_PRESETS = {
   "Current plan (all normal)": {},
-  "Wave: heavy 3, 7, 11 · light 4, 8, 12": { 3: "heavy", 7: "heavy", 11: "heavy", 4: "light", 8: "light", 12: "light" },
+  "Wave: heavy 3, 7, 11 · form focus 4, 8, 12": { 3: "heavy", 7: "heavy", 11: "heavy", 4: "light", 8: "light", 12: "light" },
 };
 
 const DEFAULT_SETTINGS = {

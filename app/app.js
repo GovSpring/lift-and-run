@@ -173,7 +173,7 @@ function stepFor(ex) { return ex.unit === "band" ? db.settings.bandStep : db.set
 function roundTo(x, step) { return Math.round(x / step) * step; }
 function heavySetsDone(entry) { return (entry.sets || []).filter((s) => s.done); }
 
-// Most recent logged entry for an exercise before `iso`, skipping light weeks.
+// Most recent logged entry for an exercise before `iso`, skipping Form focus weeks.
 function lastEntry(id, iso) {
   const dates = Object.keys(db.logs).filter((d) => d < iso).sort().reverse();
   for (const d of dates) {
@@ -205,15 +205,15 @@ function target(id, iso, ignoreType) {
     if (last.entry.sharp) {
       aim = lo;
       why = `${said} Sharp pain logged, so it stays the same. Tell the physio if it happens again.`;
-    } else if (sets.length >= planned && minR >= hi && rir != null && rir >= 1) {
+    } else if (sets.length >= planned && minR >= hi && rir != null && rir >= 1 && last.entry.sharp !== null) {
       if (ex.unit === "bw") { aim = hi; why = `${said} Top of the range: slow the reps down or add a pause.`; }
       else {
         weight = ex.unit === "band" ? Math.min(5, lastW + step) : lastW + step;
         aim = lo;
         why = `${said} Top of the range with reps to spare, so it goes up.`;
       }
-    } else if (rir == null) {
-      why = `${said} Beat it by a rep. (Tap reps left in the tank so the weight can go up.)`;
+    } else if (rir == null || last.entry.sharp === null) {
+      why = `${said} Beat it by a rep. (Answer both questions after your last set so the weight can go up.)`;
     } else {
       why = `${said} Beat it by a rep.`;
     }
@@ -222,7 +222,7 @@ function target(id, iso, ignoreType) {
   if (type === "light" && weight != null) {
     weight = ex.unit === "band" ? Math.max(1, weight - 1) : Math.max(step, roundTo(weight * WEEK_TYPES.light.lightFactor, step));
     aim = hi;
-    why = "Light week: easy sets at the top of the range. Targets don't move this week.";
+    why = "Form focus: slow, clean reps to the top of the range. Targets don't move this week.";
   }
   if (ex.physio) why = "Physio exercise: do it the way the physio showed you.";
   return { weight, aim, sets, why, type };
@@ -251,10 +251,12 @@ function liftEntry(iso, id, create) {
   if (!day) return null;
   if (!day.lifts[id] && create) {
     const t = target(id, iso);
-    day.lifts[id] = { planned: t.sets, warm: false, sets: Array.from({ length: t.sets }, () => ({ w: t.weight, r: t.aim, done: false })), rir: null, sharp: false, knee: null };
+    day.lifts[id] = { planned: t.sets, warm: false, sets: Array.from({ length: t.sets }, () => ({ w: t.weight, r: t.aim, done: false })), rir: null, sharp: null, knee: null }; // sharp: null = not answered yet
   }
   return day.lifts[id];
 }
+// What one check covers for a one-sided exercise: "both legs", "both sides", "both ways".
+function bothSides(ex) { return ex.side ? { "each leg": "both legs", "each side": "both sides", "each way": "both ways" }[ex.side] || "both sides" : ""; }
 function viewSets(iso, id) {
   const e = liftEntry(iso, id, false);
   const t = target(id, iso);
@@ -269,6 +271,8 @@ function isComplete(iso, id) {
   const e = liftEntry(iso, id, false);
   return !!e && heavySetsDone(e).length >= (e.planned || target(id, iso).sets);
 }
+// Every set done, but the sharp-pain question is still open.
+function painUnanswered(iso, id) { return isComplete(iso, id) && liftEntry(iso, id, false).sharp === null; }
 function liftDayStarted(iso) {
   const d = db.logs[iso];
   return !!d && Object.values(d.lifts || {}).some((e) => heavySetsDone(e).length);
@@ -297,7 +301,8 @@ function render() {
       ${tabBtn("today", "Today")}${tabBtn("plan", "Plan")}${tabBtn("progress", "Progress")}${tabBtn("more", "More")}
     </nav>
     ${ui.sheet ? sheetPick() : ""}`;
-  document.body.classList.toggle("sheet-open", !!ui.sheet);
+  document.body.classList.toggle("sheet-open", !!ui.sheet || !!ui.timer?.big);
+  document.body.classList.toggle("resting", !!ui.timer);
   window.scrollTo(0, scroll);
 }
 function tabBtn(id, label) {
@@ -354,12 +359,48 @@ function weekStrip(iso) {
     <button class="strip-nav" data-act="shift" data-n="7" aria-label="Next week">${icon("chevR")}</button></nav>`;
 }
 
+function isInstalled() { return window.matchMedia("(display-mode: standalone)").matches || !!navigator.standalone; }
+function ownLogDays() { return Object.keys(db.logs).filter((d) => !db.logs[d].seeded && hasContent(db.logs[d])); }
 function installHint() {
-  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
-  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  if (standalone || !ios || localStorage.getItem("hideInstall")) return "";
-  return `<div class="notice">${icon("download")}<div><b>Add this to your Home Screen</b> so your log is kept safe and works offline: tap <b>Share</b>, then <b>Add to Home Screen</b>.</div>
-    <button class="linkbtn" data-act="hideinstall">OK</button></div>`;
+  if (todayISO() < (localStorage.getItem("installLater") || "")) return "";
+  const btns = `<div class="notice-b"><button class="linkbtn" data-act="installhow">Show me how</button><button class="linkbtn quiet" data-act="installlater">Later</button></div>`;
+  if (isInstalled()) {
+    // The Home Screen copy starts with an empty log of its own.
+    if (ownLogDays().length) return "";
+    return `<div class="notice">${icon("download")}<div><b>Already logged workouts in your browser?</b> They don't move over by themselves.${btns}</div></div>`;
+  }
+  if (!/iphone|ipad|ipod/i.test(navigator.userAgent)) return "";
+  return `<div class="notice">${icon("download")}<div><b>Put this on your Home Screen.</b> Your log is safer there and it works offline.${btns}</div></div>`;
+}
+function installCard() {
+  const importBtn = `<label class="secondary filebtn">Import backup<input type="file" accept="application/json,.json" data-input="import" hidden></label>`;
+  if (isInstalled()) return `<section class="card form" id="install">
+      <h3>Your Home Screen app</h3>
+      <p class="done-line">${icon("check")}<span>You're using it now.</span></p>
+      <p class="muted small">Workouts missing? This app keeps its own log. Open Lift &amp; Run where you logged them (Safari, or the link in your email), go to More, tap <b>Export backup</b>, then come back here and import it.</p>
+      ${ownLogDays().length ? "" : importBtn}
+    </section>`;
+  const has = ownLogDays().length;
+  const steps = [
+    has ? `<b>Save your log first.</b> The Home Screen app starts empty.<button class="secondary sm" data-act="export">${icon("download")}Export backup</button>` : "",
+    `<b>Open this page in Safari.</b> A link opened from an email or a chat may not offer the next step.<button class="secondary sm" data-act="copylink">Copy the link</button>`,
+    `<b>Tap Share, then Add to Home Screen.</b> Share may be behind the menu button. Not in the list? Scroll to the bottom, tap Edit Actions and add it.`,
+    `<b>Leave Open as Web App on,</b> then tap Add.`,
+    `<b>Open it from your Home Screen${has ? ".</b> Go to More, tap Import backup and choose the file from step 1." : "</b> from now on, not from Safari."}`,
+  ].filter(Boolean);
+  return `<section class="card form" id="install">
+      <h3>Put it on your iPhone</h3>
+      <p class="muted small">Your log is safer there and it works offline. In a browser, Safari can clear it after 7 days without use.</p>
+      <ol class="steps">${steps.map((x) => `<li><div>${x}</div></li>`).join("")}</ol>
+    </section>`;
+}
+// "Last backup" is about this phone, so it's kept outside the log itself.
+function backupLine() {
+  const last = localStorage.getItem("lastBackup"), days = ownLogDays();
+  if (!days.length) return "";
+  if (!last) return `<p class="backup-line due">${icon("alert")}<span>No backup yet. ${days.length} ${days.length === 1 ? "day" : "days"} logged.</span></p>`;
+  const ago = daysBetween(last, todayISO()), due = ago >= 14 && days.some((d) => d > last);
+  return `<p class="backup-line ${due ? "due" : ""}">${icon(due ? "alert" : "check")}<span>Last backup: ${ago <= 0 ? "today" : ago === 1 ? "yesterday" : `${ago} days ago`}.${due ? " Time for a new one." : ""}</span></p>`;
 }
 
 function confirmCard(plan) {
@@ -389,7 +430,7 @@ function viewLift(iso, plan) {
   if (ui.open[iso] === undefined) ui.open[iso] = ids.find((id) => !isComplete(iso, id)) || null;
   const pct = Math.round((done / ids.length) * 100);
   const heavy = WEEK_TYPES[plan.type].heavySets;
-  const each = plan.type === "light" ? "Easy week: a warm-up, then 2 easy sets at about 70%." : `Each exercise: 1 warm-up set, then ${heavy} heavy sets.`;
+  const each = plan.type === "light" ? "Form focus: a warm-up, then 2 clean, controlled sets at about 70%." : `Each exercise: 1 warm-up set, then ${heavy} heavy sets.`;
   const sub = plan.session === "bands" ? `Physio warm-up, 5 band exercises, then leg press. ${each}` : each;
   const extra = `<div class="hero-prog"><div class="bar"><i style="width:${pct}%"></i></div><span>${done === ids.length ? "All done. Nice work!" : `${done} of ${ids.length} done`}</span></div>`;
   const seeded = db.logs[iso]?.seeded ? `<p class="muted small pad">Logged from the spreadsheet (3 working sets each).</p>` : "";
@@ -407,7 +448,8 @@ function exerciseCard(iso, id, n) {
   const sets = viewSets(iso, id);
   const reps = `${t.aim} ${ex.repWord || "reps"}${ex.side ? " " + ex.side : ""}`;
   const load = ex.unit === "bw" ? "" : `<b>${loadHTML(ex, t.weight)}</b> × `;
-  const tags = [ex.physio ? `<span class="tag physio">Physio</span>` : "", ex.tag ? `<span class="tag">${esc(ex.tag)}</span>` : ""].join("");
+  const tags = [ex.physio ? `<span class="tag physio">Physio</span>` : "", ex.tag ? `<span class="tag">${esc(ex.tag)}</span>` : "",
+    !open && painUnanswered(iso, id) ? `<span class="tag ask">Any sharp pain? Tap to answer</span>` : ""].join("");
   const pips = sets.map((s) => `<i class="${s.done ? "on" : ""}"></i>`).join("");
   const head = `
     <button class="ex-head" data-act="toggle" data-id="${id}" aria-expanded="${open}">
@@ -425,13 +467,14 @@ function exerciseCard(iso, id, n) {
     : ex.unit === "band" ? "Lighter band, easy reps"
     : t.weight ? `About ${roundTo(t.weight / 2, stepFor(ex)) || stepFor(ex)} lb, easy reps` : "Lighter weight, easy reps";
   const anyDone = sets.some((s) => s.done);
-  const next = complete && t.type !== "light" ? target(id, addDays(iso, 1), true) : null;
+  const next = complete && entry.sharp !== null && entry.rir != null && t.type !== "light" ? target(id, addDays(iso, 1), true) : null;
   const wHead = ex.unit === "band" ? "Band" : ex.unit === "bw" ? "" : ex.perHand ? "lb each" : "lb";
   return `
     <section class="ex open ${complete ? "complete" : ""}">
       ${head}
       <div class="ex-body">
         <p class="why">${esc(t.why)}</p>
+        ${ex.side ? `<p class="sides">${icon("check")}<span><b>One check = ${bothSides(ex)}.</b> Do ${t.aim} ${ex.repWord || "reps"} ${esc(ex.side)}, then tap it.</span></p>` : ""}
         <div class="sets">
           <div class="sets-h"><span></span><span>${wHead}</span><span>${ex.repWord === "steps" ? "Steps" : "Reps"}</span><span>Done</span></div>
           <div class="set warm ${entry?.warm ? "done" : ""}">
@@ -440,7 +483,7 @@ function exerciseCard(iso, id, n) {
           </div>
           ${sets.map((s, i) => setRow(id, ex, s, i)).join("")}
         </div>
-        ${anyDone ? feelPanel(id, ex, entry, next) : `<p class="tip">Tap ${icon("check")} after each set. A ${db.settings.restSeconds}-second rest timer starts on its own.</p>`}
+        ${anyDone ? feelPanel(id, ex, entry, next, complete) : `<p class="tip">Tap ${icon("check")} after each set. A ${db.settings.restSeconds}-second rest timer starts on its own${navigator.wakeLock ? " and keeps your screen on" : ""}.</p>`}
         <p class="how">${icon("info")}<span>${esc(ex.note)}</span></p>
       </div>
     </section>`;
@@ -456,25 +499,30 @@ function setRow(id, ex, s, i) {
         ${btn("w", 1, "Heavier", "+")}</div>`;
   return `
     <div class="set ${s.done ? "done" : ""}">
-      <span class="set-l">Set ${i + 1}</span>
+      <span class="set-l">Set ${i + 1}${ex.side ? `<small>${bothSides(ex)}</small>` : ""}</span>
       ${load}
       <div class="step reps">${btn("r", -1, "One rep fewer", "−")}
         <input class="val" type="number" inputmode="numeric" value="${s.r ?? ""}" data-input="r" data-id="${id}" data-i="${i}" aria-label="Reps, set ${i + 1}">
         ${btn("r", 1, "One rep more", "+")}</div>
-      <button class="tick ${s.done ? "on" : ""}" data-act="done" data-id="${id}" data-i="${i}" aria-label="Set ${i + 1} done">${icon("check")}</button>
+      <button class="tick ${s.done ? "on" : ""}" data-act="done" data-id="${id}" data-i="${i}" aria-label="Set ${i + 1} done${ex.side ? `, ${bothSides(ex)}` : ""}">${icon("check")}</button>
     </div>`;
 }
 
-function feelPanel(id, ex, e, next) {
-  return `<div class="feel">
-    <div class="feel-q"><span>Reps left in the tank?</span><small>on your last set</small></div>
-    <div class="seg">${[0, 1, 2, 3].map((v) => `<button class="${e?.rir === v ? "on" : ""}" data-act="rir" data-id="${id}" data-v="${v}">${v === 3 ? "3+" : v}</button>`).join("")}</div>
-    <div class="feel-row"><span>Sharp pain?</span>
+// Sharp pain comes first and starts blank, so a missed question never looks like a "No".
+function sharpRow(sharp, act, id, nudge) {
+  const idAttr = id ? `data-id="${id}"` : "";
+  return `<div class="feel-row ${nudge ? "ask" : ""}"><span>Any sharp pain?${nudge ? "<small>Answer this to finish</small>" : ""}</span>
       <div class="seg two">
-        <button class="${e?.sharp ? "" : "on ok"}" data-act="sharp" data-id="${id}" data-v="0">No</button>
-        <button class="${e?.sharp ? "on danger" : ""}" data-act="sharp" data-id="${id}" data-v="1">Yes</button>
-      </div></div>
-    ${e?.sharp ? `<p class="warn">${icon("alert")}<span>Stop this exercise for today and tell the physio. Aches are fine; sharp pain isn't.</span></p>` : ""}
+        <button class="${sharp === false ? "on ok" : ""}" aria-pressed="${sharp === false}" data-act="${act}" ${idAttr} data-v="0">No</button>
+        <button class="${sharp ? "on danger" : ""}" aria-pressed="${!!sharp}" data-act="${act}" ${idAttr} data-v="1">Yes</button>
+      </div></div>`;
+}
+function feelPanel(id, ex, e, next, complete) {
+  return `<div class="feel">
+    ${sharpRow(e.sharp, "sharp", id, complete && e.sharp === null)}
+    ${e.sharp ? `<p class="warn">${icon("alert")}<span>Stop this exercise for today and tell the physio. Aches are fine; sharp pain isn't.</span></p>` : ""}
+    <div class="feel-q"><span>Reps left in the tank?</span><small>on your last set</small></div>
+    <div class="seg">${[0, 1, 2, 3].map((v) => `<button class="${e.rir === v ? "on" : ""}" data-act="rir" data-id="${id}" data-v="${v}">${v === 3 ? "3+" : v}</button>`).join("")}</div>
     <div class="feel-row"><span>Knee ache <small>just for tracking</small></span><b class="kv">${e?.knee ?? "–"}</b></div>
     <input type="range" min="0" max="10" step="1" value="${e?.knee ?? 0}" data-input="knee" data-id="${id}" aria-label="Knee ache, 0 to 10">
     ${next && ex.unit !== "bw" && next.weight != null ? `<p class="nexttime">${icon("up")}<span>Next time: <b>${loadHTML(ex, next.weight)}</b>, aim for ${next.aim}</span></p>` : ""}
@@ -508,11 +556,7 @@ function viewRun(iso, plan) {
       <div class="stat"><span>Pace</span><b>${paceTxt}</b></div>
       <div class="field"><div class="feel-q"><span>How hard did it feel?</span><small>1 easy · 10 all-out</small></div>
         <div class="seg ten">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => `<button class="${r.effort === v ? "on" : ""}" data-act="runset" data-k="effort" data-v="${v}">${v}</button>`).join("")}</div></div>
-      <div class="feel-row"><span>Sharp pain?</span>
-        <div class="seg two">
-          <button class="${r.sharp ? "" : "on ok"}" data-act="runsharp" data-v="0">No</button>
-          <button class="${r.sharp ? "on danger" : ""}" data-act="runsharp" data-v="1">Yes</button>
-        </div></div>
+      ${sharpRow(r.sharp, "runsharp", "", false)}
       ${r.sharp ? `<p class="warn">${icon("alert")}<span>Walk home, skip the next run if it's still there, and tell the physio.</span></p>` : ""}
       <div class="feel-row"><span>Knee ache <small>just for tracking</small></span><b class="kv">${r.knee ?? "–"}</b></div>
       <input type="range" min="0" max="10" step="1" value="${r.knee ?? 0}" data-input="run" data-k="knee" aria-label="Knee ache, 0 to 10">
@@ -640,7 +684,7 @@ function viewPlan() {
     <h3 class="sect">The 12 weeks <small>Tap a week to see its days</small></h3>
     <section class="weeks">${weeks.join("")}</section>
     <section class="card">
-      <h3>Normal, heavy and light weeks</h3>
+      <h3>Normal, Heavy and Form focus weeks</h3>
       <p class="muted small">Tap a week's label above to switch it. Everything is Normal for now.</p>
       <div class="types">${Object.entries(WEEK_TYPES).map(([k, v]) => `<div class="typerow"><span class="typechip ${k} static">${v.label}</span><span>${esc(v.desc)}</span></div>`).join("")}</div>
       <div class="presets">${Object.keys(WEEK_PRESETS).map((k) => `<button class="pill" data-act="preset" data-k="${esc(k)}">${esc(k)}</button>`).join("")}</div>
@@ -726,23 +770,25 @@ function viewMore() {
     <header class="pagehead"><h1>More</h1></header>
     <section class="card rules">
       <h3>The rules</h3>
-      <div class="rule">${icon("sets")}<div><b>1 warm-up, then 2 heavy sets.</b> Every exercise, every time. No light sets.</div></div>
+      <div class="rule">${icon("sets")}<div><b>1 warm-up, then 2 heavy sets.</b> Every exercise, except in Form focus weeks, when both sets are about technique.</div></div>
       <div class="rule">${icon("scale")}<div><b>No scale, no weight-loss target.</b> Progress means heavier weights and bands, more reps and longer runs.</div></div>
       <div class="rule">${icon("heart")}<div><b>Aches are normal.</b> Soreness, hip pain and a knee that feels a bit unstable are expected. Keep going.</div></div>
       <div class="rule danger">${icon("alert")}<div><b>Sharp pain means stop.</b> Stop that exercise, mark Sharp pain as Yes and tell the physio. A knee that gives way or swells counts as sharp pain.</div></div>
     </section>
     <section class="card">
       <h3>How the weights go up</h3>
-      <p class="small">The app picks your next weight. Hit the top of the rep range on every heavy set, with at least 1 rep left in the tank and no sharp pain, and next time goes up ${s.lbStep} lb (or one band heavier). Otherwise, aim for one more rep than last time. Light weeks don't change the targets.</p>
+      <p class="small">The app picks your next weight. Hit the top of the rep range on every heavy set, with at least 1 rep left in the tank and no sharp pain, and next time goes up ${s.lbStep} lb (or one band heavier). Otherwise, aim for one more rep than last time. Form focus weeks don't change the targets.</p>
     </section>
     <section class="card">
       <h3>Your bands</h3>
       <p class="muted small">Tap a colour until it matches your own band.</p>
       ${bands}
     </section>
+    ${installCard()}
     <section class="card form">
       <h3>Backup</h3>
-      <p class="muted small">Your log is saved only on this phone. Export a backup every so often; Import brings it back.</p>
+      <p class="muted small">Your log is saved only on this phone. Export a backup every couple of weeks; Import brings it back.</p>
+      ${backupLine()}
       <button class="primary" data-act="export">${icon("download")}Export backup</button>
       <button class="secondary" data-act="csv">Export to spreadsheet (CSV)</button>
       <label class="secondary filebtn">Import backup<input type="file" accept="application/json,.json" data-input="import" hidden></label>
@@ -759,20 +805,73 @@ function viewMore() {
 }
 
 // ---------- timer ----------
+const KEEP_ON_MS = 120000; // keep the screen on this long after rest ends, so the next set can be ticked
+const RING = 2 * Math.PI * 16;
+function timerNow() {
+  const left = Math.max(0, Math.ceil((ui.timer.end - Date.now()) / 1000));
+  return { left, text: `${Math.floor(left / 60)}:${pad(left % 60)}`, off: (RING * (1 - (ui.timer.total ? Math.min(1, left / ui.timer.total) : 0))).toFixed(2) };
+}
 function timerBar() {
   if (!ui.timer) return "";
-  const left = Math.max(0, Math.ceil((ui.timer.end - Date.now()) / 1000));
-  const frac = ui.timer.total ? Math.min(1, left / ui.timer.total) : 0;
-  const C = 2 * Math.PI * 16;
-  return `<div class="timer ${left === 0 ? "up" : ""}" role="timer">
-    <svg class="ring" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="16" class="ring-bg"/><circle cx="20" cy="20" r="16" class="ring-fg" stroke-dasharray="${C.toFixed(2)}" stroke-dashoffset="${(C * (1 - frac)).toFixed(2)}"/></svg>
-    <span class="timer-t">${left === 0 ? "<b>Rest done</b><small>Next set when you're ready</small>" : `<small>Rest</small><b>${Math.floor(left / 60)}:${pad(left % 60)}</b>`}</span>
-    <button data-act="timeradd">+30s</button><button data-act="timerstop">${left === 0 ? "OK" : "Skip"}</button></div>`;
+  const { left, text, off } = timerNow(), up = left === 0;
+  const btns = `<button data-act="timeradd">+30s</button><button data-act="timerstop">${up ? "OK" : "Skip"}</button>`;
+  if (ui.timer.big) return `<div class="timer-full ${up ? "up" : ""}" role="timer">
+    <button class="tf-close" data-act="timersize">${icon("chevD")}Smaller</button>
+    <div class="tf-main ${!up && text.length > 4 ? "long" : ""}"><small>${up ? "Rest done" : "Rest"}</small><b class="t-num">${up ? "Go" : text}</b><p>${esc(ui.timer.next)}</p></div>
+    <div class="tf-btns">${btns}</div></div>`;
+  return `<div class="timer ${up ? "up" : ""}" role="timer">
+    <button class="timer-t" data-act="timersize" aria-label="Show the timer full screen">
+      <svg class="ring" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="16" class="ring-bg"/><circle cx="20" cy="20" r="16" class="ring-fg" stroke-dasharray="${RING.toFixed(2)}" stroke-dashoffset="${off}"/></svg>
+      ${up ? `<span><b>Rest done</b><small>${esc(ui.timer.next)}</small></span>` : `<span><b class="t-num">${text}</b><small>Tap for full screen</small></span>`}</button>
+    ${btns}</div>`;
+}
+// Update the numbers in place: replacing the whole bar twice a second would swallow taps.
+function tickTimer() {
+  if (!ui.timer) return;
+  const el = document.querySelector(".timer, .timer-full");
+  const { left, text, off } = timerNow();
+  if (left === 0 && !ui.timer.beeped) { ui.timer.beeped = true; beep(); }
+  if (Date.now() > ui.timer.end + KEEP_ON_MS) allowSleep();
+  if (!el) return;
+  if (el.classList.contains("up") !== (left === 0)) { el.outerHTML = timerBar(); return; }
+  if (left === 0) return;
+  el.querySelector(".t-num").textContent = text;
+  el.querySelector(".ring-fg")?.setAttribute("stroke-dashoffset", off);
+}
+// Keep the screen on while resting. Phones drop the lock when the app is hidden, so it's
+// asked for again on return. Where it isn't supported, the timer works as before.
+let wakeLock = null, wakePending = false;
+async function keepAwake() {
+  if (!navigator.wakeLock || wakeLock || wakePending || document.visibilityState !== "visible") return;
+  wakePending = true;
+  try {
+    const lock = await navigator.wakeLock.request("screen");
+    lock.addEventListener("release", () => { if (wakeLock === lock) wakeLock = null; });
+    wakeLock = lock;
+    if (!ui.timer) allowSleep(); // stopped while we were waiting
+  } catch (e) { /* low battery or not allowed: carry on without it */ }
+  wakePending = false;
+}
+function allowSleep() { const l = wakeLock; wakeLock = null; if (l) l.release().catch(() => {}); }
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && ui.timer && Date.now() < ui.timer.end + KEEP_ON_MS) keepAwake();
+});
+// The set to do after this rest, for the timer to show.
+function nextSetText(iso, id) {
+  const open = (x) => viewSets(iso, x).findIndex((s) => !s.done);
+  const nx = isComplete(iso, id) ? dayPlan(iso)?.exercises?.find((x) => !isComplete(iso, x)) : id;
+  if (!nx) return "That was the last set. Nice work!";
+  const ex = EXERCISES[nx], n = open(nx), s = viewSets(iso, nx)[n];
+  if (nx !== id) return `Next: ${ex.name}`;
+  return `Next: set ${n + 1}, ${ex.unit === "bw" ? "" : `${fmtLoad(ex, s.w)} × `}${s.r} ${ex.repWord || "reps"}${ex.side ? ` ${ex.side}` : ""}`;
 }
 let audioCtx = null;
-function startTimer() {
+function startTimer(iso, id) {
   try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch (e) { /* no sound */ }
-  ui.timer = { end: Date.now() + db.settings.restSeconds * 1000, total: db.settings.restSeconds, beeped: false };
+  ui.timer = { end: Date.now() + db.settings.restSeconds * 1000, total: db.settings.restSeconds, beeped: false, next: nextSetText(iso, id),
+    // Full screen if she used it last time, but not over the questions after the last set.
+    big: !!db.settings.bigTimer && !isComplete(iso, id) };
+  keepAwake();
 }
 function beep() {
   if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
@@ -785,12 +884,16 @@ function beep() {
     o.start(audioCtx.currentTime + t); o.stop(audioCtx.currentTime + t + 0.22);
   });
 }
-setInterval(() => {
-  if (!ui.timer) return;
-  const el = document.querySelector(".timer");
-  if (Date.now() >= ui.timer.end && !ui.timer.beeped) { ui.timer.beeped = true; beep(); }
-  if (el && !document.activeElement?.matches("input,textarea")) el.outerHTML = timerBar();
-}, 500);
+setInterval(tickTimer, 500);
+
+// Move on once every set is ticked and both questions are answered. After a "Yes" to sharp
+// pain the card stays open, so the warning is read.
+function openNext(iso, id) {
+  const e = liftEntry(iso, id, false);
+  if (!isComplete(iso, id) || e.rir == null || e.sharp !== false) return;
+  const nxt = dayPlan(iso).exercises.find((x) => !isComplete(iso, x));
+  if (nxt) ui.open[iso] = nxt;
+}
 
 // ---------- events ----------
 document.addEventListener("click", (ev) => {
@@ -803,7 +906,9 @@ document.addEventListener("click", (ev) => {
     case "goto": ui.date = b.dataset.d; ui.tab = "today"; render(); window.scrollTo(0, 0); return;
     case "shift": ui.date = addDays(ui.date, +b.dataset.n); render(); window.scrollTo(0, 0); return;
     case "gotoday": ui.date = todayISO(); render(); window.scrollTo(0, 0); return;
-    case "hideinstall": localStorage.setItem("hideInstall", "1"); break;
+    case "installlater": localStorage.setItem("installLater", addDays(todayISO(), 3)); break;
+    case "installhow": ui.tab = "more"; render(); document.getElementById("install").scrollIntoView(); return;
+    case "copylink": copyLink(); return;
     case "confirm": db.settings.dayConfirmed = true; save(); showToast("Great, you're all set."); break;
     case "pick": {
       const d = b.dataset.d || ui.date, s = slotOf(d);
@@ -836,19 +941,15 @@ document.addEventListener("click", (ev) => {
       const e = liftEntry(iso, id, true);
       const s = e.sets[i];
       s.done = !s.done;
-      if (s.done) startTimer();
+      if (s.done) startTimer(iso, id);
       save(); break;
     }
     case "rir": {
       const e = liftEntry(iso, id, true); const v = +b.dataset.v;
       e.rir = e.rir === v ? null : v; save();
-      if (isComplete(iso, id) && e.rir != null) {
-        const nxt = dayPlan(iso).exercises.find((x) => !isComplete(iso, x));
-        if (nxt) ui.open[iso] = nxt;
-      }
-      break;
+      openNext(iso, id); break;
     }
-    case "sharp": { const e = liftEntry(iso, id, true); e.sharp = b.dataset.v === "1"; save(); break; }
+    case "sharp": { const e = liftEntry(iso, id, true); e.sharp = b.dataset.v === "1"; save(); openNext(iso, id); break; }
     case "rundone": case "runanyway": {
       const day = dayLog(iso, true), plan = dayPlan(iso);
       day.run = Object.assign({}, day.run, { km: plan.km || 2 });
@@ -877,9 +978,10 @@ document.addEventListener("click", (ev) => {
       db.settings.bandColors[l] = (db.settings.bandColors[l] + 1) % BAND_PALETTE.length;
       save(); break;
     }
-    case "timeradd": if (ui.timer) { ui.timer.end = Math.max(ui.timer.end, Date.now()) + 30000; ui.timer.total += 30; ui.timer.beeped = false; } break;
-    case "timerstop": ui.timer = null; break;
-    case "export": download(`lift-run-backup-${todayISO()}.json`, JSON.stringify(db, null, 2), "application/json"); return;
+    case "timeradd": if (ui.timer) { ui.timer.end = Math.max(ui.timer.end, Date.now()) + 30000; ui.timer.total += 30; ui.timer.beeped = false; keepAwake(); } break;
+    case "timersize": if (ui.timer) { ui.timer.big = !ui.timer.big; db.settings.bigTimer = ui.timer.big; save(); } break;
+    case "timerstop": ui.timer = null; allowSleep(); break;
+    case "export": download(`lift-run-backup-${todayISO()}.json`, JSON.stringify(db, null, 2), "application/json"); localStorage.setItem("lastBackup", todayISO()); break;
     case "csv": download(`lift-run-log-${todayISO()}.csv`, toCSV(), "text/csv"); return;
     case "reset":
       if (confirm("Erase every logged workout and run on this phone? This can't be undone unless you have a backup.")) {
@@ -911,6 +1013,12 @@ document.addEventListener("input", (ev) => {
   if (el.type === "range") { const lbl = el.previousElementSibling?.querySelector(".kv"); if (lbl) lbl.textContent = el.value; }
 });
 
+function copyLink() {
+  const url = location.origin + location.pathname;
+  const fail = () => prompt("Copy this link:", url);
+  if (!navigator.clipboard) return fail();
+  navigator.clipboard.writeText(url).then(() => showToast("Link copied. Paste it into Safari."), fail);
+}
 function download(name, text, type) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type }));
@@ -927,6 +1035,7 @@ function importFile(file) {
     localStorage.setItem(STORE_KEY, JSON.stringify(data)); db = load(); render(); showToast("Backup restored.");
   }).catch(() => alert("That file isn't a backup from this app."));
 }
+function yesNo(v) { return v ? "yes" : v === false ? "no" : ""; }
 function toCSV() {
   const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const out = [["date", "week", "day", "type", "exercise", "set", "load", "reps", "reps_left", "sharp_pain", "knee_ache", "km", "minutes", "effort", "note"].join(",")];
@@ -935,9 +1044,9 @@ function toCSV() {
     const wk = ok ? weekOfSlot(s) : "", dn = ok ? dayInWeek(s) + 1 : "";
     for (const [id, e] of Object.entries(day.lifts || {})) {
       const ex = EXERCISES[id] || { name: id, unit: "lb" };
-      e.sets.forEach((st, i) => { if (st.done) out.push([d, wk, dn, "lift", q(ex.name), i + 1, q(fmtLoad(ex, st.w)), st.r, e.rir ?? "", e.sharp ? "yes" : "", e.knee ?? "", "", "", "", ""].join(",")); });
+      e.sets.forEach((st, i) => { if (st.done) out.push([d, wk, dn, "lift", q(ex.name), i + 1, q(fmtLoad(ex, st.w)), st.r, e.rir ?? "", yesNo(e.sharp), e.knee ?? "", "", "", "", ""].join(",")); });
     }
-    if (day.run && day.run.km) out.push([d, wk, dn, "run", "", "", "", "", "", day.run.sharp ? "yes" : "", day.run.knee ?? "", day.run.km, day.run.min ?? "", day.run.effort ?? "", q(day.note)].join(","));
+    if (day.run && day.run.km) out.push([d, wk, dn, "run", "", "", "", "", "", yesNo(day.run.sharp), day.run.knee ?? "", day.run.km, day.run.min ?? "", day.run.effort ?? "", q(day.note)].join(","));
   }
   return out.join("\n");
 }
