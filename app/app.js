@@ -360,13 +360,14 @@ function weekStrip(iso) {
 }
 
 function isInstalled() { return window.matchMedia("(display-mode: standalone)").matches || !!navigator.standalone; }
-function ownLogDays() { return Object.keys(db.logs).filter((d) => !db.logs[d].seeded && hasContent(db.logs[d])); }
+// Includes the December 20 workout that older saves came with: new installs don't have it.
+function loggedDays() { return Object.keys(db.logs).filter((d) => hasContent(db.logs[d])); }
 function installHint() {
   if (todayISO() < (localStorage.getItem("installLater") || "")) return "";
   const btns = `<div class="notice-b"><button class="linkbtn" data-act="installhow">Show me how</button><button class="linkbtn quiet" data-act="installlater">Later</button></div>`;
   if (isInstalled()) {
     // The Home Screen copy starts with an empty log of its own.
-    if (ownLogDays().length) return "";
+    if (loggedDays().length) return "";
     return `<div class="notice">${icon("download")}<div><b>Already logged workouts in your browser?</b> They don't move over by themselves.${btns}</div></div>`;
   }
   if (!/iphone|ipad|ipod/i.test(navigator.userAgent)) return "";
@@ -378,9 +379,9 @@ function installCard() {
       <h3>Your Home Screen app</h3>
       <p class="done-line">${icon("check")}<span>You're using it now.</span></p>
       <p class="muted small">Workouts missing? This app keeps its own log. Open Lift &amp; Run where you logged them (Safari, or the link in your email), go to More, tap <b>Export backup</b>, then come back here and import it.</p>
-      ${ownLogDays().length ? "" : importBtn}
+      ${loggedDays().length ? "" : importBtn}
     </section>`;
-  const has = ownLogDays().length;
+  const has = loggedDays().length;
   const steps = [
     has ? `<b>Save your log first.</b> The Home Screen app starts empty.<button class="secondary sm" data-act="export">${icon("download")}Export backup</button>` : "",
     `<b>Open this page in Safari.</b> A link opened from an email or a chat may not offer the next step.<button class="secondary sm" data-act="copylink">Copy the link</button>`,
@@ -396,7 +397,7 @@ function installCard() {
 }
 // "Last backup" is about this phone, so it's kept outside the log itself.
 function backupLine() {
-  const last = localStorage.getItem("lastBackup"), days = ownLogDays();
+  const last = localStorage.getItem("lastBackup"), days = loggedDays();
   if (!days.length) return "";
   if (!last) return `<p class="backup-line due">${icon("alert")}<span>No backup yet. ${days.length} ${days.length === 1 ? "day" : "days"} logged.</span></p>`;
   const ago = daysBetween(last, todayISO()), due = ago >= 14 && days.some((d) => d > last);
